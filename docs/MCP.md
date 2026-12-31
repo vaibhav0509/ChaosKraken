@@ -55,4 +55,4 @@ A client may ignore these, and a model may not follow them. If it matters, say i
 
 If B and C reach for the same task, one claim succeeds and the other gets "already claimed by …" and can pick another.
 
-Swarm only stores the board. It does not start agents, assign work or notify anyone: an agent sees a change the next time it calls `list_board`.
+SwarmHQ only stores the board. It does not start agents, assign work or notify anyone: an agent sees a change the next time it calls `list_board`.

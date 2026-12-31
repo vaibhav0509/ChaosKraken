@@ -1,4 +1,4 @@
-//! swarm: a live view and event log of the coding agents on this machine, or under one folder.
+//! SwarmHQ, run as `swarm`: a live view and event log of the coding agents on this machine, or under one folder.
 //!
 //! Hooks are not authenticated: any process of this user can write to the socket.
 

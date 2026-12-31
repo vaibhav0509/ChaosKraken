@@ -12,13 +12,13 @@ from PIL import Image, ImageDraw, ImageFont
 
 OUT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "docs/assets")
 FONT = os.environ.get("SWARM_FONT", "/System/Library/Fonts/Menlo.ttc")
-LAVENDER, CYAN, PALE, NIGHT = "#bb9af7", "#7dcfff", "#d6c4fa", "#16161e"
+LAVENDER, CYAN, PALE, NIGHT = "#bb9af7", "#7dcfff", "#eee8fd", "#16161e"
 NAME = [
-    ".## #...# .#. ##. #...#",
-    "#.. #...# #.# #.# ##.##",
-    ".#. #.#.# ### ##. #.#.#",
-    "..# ##.## #.# #.# #...#",
-    "##. #...# #.# #.# #...#",
+    ".## #...# .#. ##. #...# q.q .qq.",
+    "#.. #...# #.# #.# ##.## q.q q..q",
+    ".#. #.#.# ### ##. #.#.# qqq q..q",
+    "..# ##.## #.# #.# #...# q.q q.q.",
+    "##. #...# #.# #.# #...# q.q .q.q",
 ]
 HEX = [
     "......pp......",
@@ -70,8 +70,8 @@ def poster(frame, height, name, words, file):
     wide = len(HEX[0]) * mark + 2 * name + len(NAME[0]) * name
     left, top = (1280 - wide) // 2, (sky - 5 * name - words * 2) // 2
     stamp(d, HEX, left, top + (5 * name - len(HEX) * mark) // 2, mark, {"p": LAVENDER, "c": CYAN})
-    stamp(d, NAME, left + len(HEX[0]) * mark + 2 * name, top, name, {"#": PALE})
-    line, font = "Watch your AI agents work together.", ImageFont.truetype(FONT, words, index=1)
+    stamp(d, NAME, left + len(HEX[0]) * mark + 2 * name, top, name, {"#": PALE, "q": LAVENDER})
+    line, font = "Your AI engineering team. One terminal.", ImageFont.truetype(FONT, words, index=1)
     d.text((640, top + 5 * name + words * 3 // 2), line, font=font, fill="#e6e9fb", anchor="mm", stroke_width=4, stroke_fill="#1a1b2b")
     img.save(os.path.join(OUT, file), optimize=True)
 
@@ -84,7 +84,7 @@ def main():
         for y, row in enumerate(HEX) for x, c in enumerate(row) if c in ink)
     with open(os.path.join(OUT, "swarm-logo.svg"), "w") as f:
         f.write('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 14 14" width="112" height="112" '
-                f'shape-rendering="crispEdges" role="img" aria-label="Swarm logo">{dots}</svg>\n')
+                f'shape-rendering="crispEdges" role="img" aria-label="SwarmHQ logo">{dots}</svg>\n')
     frame = Image.open(sys.argv[1]).convert("RGB")
     poster(frame, 480, 12, 24, "swarm-banner.png")
     poster(frame, 640, 22, 36, "social-preview.png")

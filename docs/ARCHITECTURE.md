@@ -50,7 +50,7 @@ The floor plan is computed from the terminal size. Characters find routes around
 
 `term.rs` runs up to four programs, each in its own pseudo-terminal. A thread per session reads its output into a bounded queue, so hidden sessions keep running and a flood waits instead of filling memory. The output is parsed into a screen in memory and drawn from there: escape sequences never reach your terminal, and clipboard or title requests are ignored.
 
-For Claude Code, Swarm picks the session id and passes it as `--session-id`. Its hooks report the same id, which ties a character to a desk. Other programs are given no id: they are matched if their hooks report a process that was started by the one at the desk. Without that, the desk shows "no activity data". Terminal content has no path to the event log.
+For Claude Code, SwarmHQ picks the session id and passes it as `--session-id`. Its hooks report the same id, which ties a character to a desk. Other programs are given no id: they are matched if their hooks report a process that was started by the one at the desk. Without that, the desk shows "no activity data". Terminal content has no path to the event log.
 
 The launcher offers two built-in programs and those in the user's own `~/.config/swarm/agents.json`. Nothing inside a project is read for this.
 
@@ -75,5 +75,3 @@ These are the process only, not your terminal's drawing.
 - Two folder paths that differ only in `/` and `_` would share a board.
 - A board keeps 200 notices and 200 tasks. The oldest finished task goes first; unfinished ones are never dropped.
 - A released task forgets who had claimed it, on the board and in replay. Replay does not show what a task waits for.
-
-Earlier research and planning notes are in [research](research/); they describe intentions, not the code.

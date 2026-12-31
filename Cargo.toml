@@ -2,7 +2,8 @@
 name = "swarm"
 version = "0.1.0"
 edition = "2024"
-description = "A living pixel-art engineering office for your AI coding agents, in your terminal"
+license = "MIT"
+description = "A terminal-native, provider-agnostic workspace where AI coding agents work, communicate and collaborate"
 publish = false
 
 [dependencies]

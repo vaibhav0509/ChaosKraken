@@ -1,4 +1,4 @@
-//! The Swarm office: our own floor plan, sized to the agents present, where each
+//! The SwarmHQ office: our own floor plan, sized to the agents present, where each
 //! character stands for observed state only. Working or waiting: at their desk. Idle
 //! for a while: the lounge, except swarm's own workers, who keep their desks. Just used the shared board: standing at the noticeboard.
 
@@ -483,7 +483,7 @@ impl Office {
                     .unwrap_or(Goal::Desk(seat))
             } else if let Some(side) = meets {
                 Goal::Table(side)
-            // Swarm's own workers stay put: their desk is where you reach them.
+            // SwarmHQ's own workers stay put: their desk is where you reach them.
             } else if own.is_none() && word == "IDLE" && since(a.state_started_at) > SETTLE {
                 current
                     .filter(|g| matches!(g, Goal::Idle(_)))
@@ -1190,7 +1190,7 @@ fn back_wall(c: &mut Canvas, plan: &Plan, p: &Palette, t: u64) {
     // The sign: a hexagon and the name in neon.
     let neon = px(p.accent);
     let mid = (end - 3) / 2;
-    let sign = if end >= 12 { 40 } else { 0 };
+    let sign = if end >= 12 { 49 } else { 0 };
     if sign > 0 {
         c.glow((sign / 2, mid + 1), (sign / 2 + 4, 9), neon, 0.22);
         for (row, (a, b)) in [(3, 3), (1, 5), (0, 6), (0, 6), (0, 6), (1, 5), (3, 3)]
@@ -1202,12 +1202,13 @@ fn back_wall(c: &mut Canvas, plan: &Plan, p: &Palette, t: u64) {
             c.put(4 + b, y, neon);
         }
         c.rect(6, mid - 1, 3, 3, px(p.info));
-        c.wordmark(14, mid - 2, mix(neon, [255; 3], 0.35));
+        c.wordmark(14, mid - 2, mix(neon, [255; 3], 0.75), neon);
     }
 
     let (from, to) = (sign + 2, plan.board.0 - 3);
-    let panes = ((to - from) / 23).max(1);
-    let each = (to - from) / panes;
+    // Beside the sign a narrow wall has no room for a window.
+    let panes = ((to - from) / 23).max(i32::from(to - from >= 12));
+    let each = (to - from) / panes.max(1);
     for i in 0..panes {
         let (x, w, h) = (from + i * each, each - 3, end - 5);
         c.rect(x, 1, w, h, px(p.border));

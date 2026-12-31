@@ -2,9 +2,11 @@
 
 **Updated:** 2026-12-31
 
-**Phase:** Swarm is now a place to work, not only to watch: four desks that each run a real Claude Code session. That is on `main` (`a60dd21`) in a public repository. The launcher and the board changes below are finished but **not committed or pushed**, on purpose: they stay on this Mac for now. No licence chosen yet.
+**Name:** SwarmHQ since 2026-12-31. The command stays `swarm`, and so do the data folder, `agents.json` and the MCP server's name, so nothing already set up breaks. The repository is to be renamed `swarmhq`.
 
-## Any agent at a desk (not committed)
+**Phase:** SwarmHQ is now a place to work, not only to watch: four desks that each run a real Claude Code session. That, the launcher and the board changes are on `main` (`f7be9db`) in a public repository. The rename and the new pictures are **not committed** yet. The licence is decided last.
+
+## Any agent at a desk
 
 **Done**
 
@@ -15,15 +17,15 @@
 
 **Checked**
 
-- 31 tests, format, clippy and the release build, on this Mac only. CI has not run on it.
+- 31 tests, format, clippy and the release build, here and in CI on Linux and macOS (`f7be9db`).
 - The real program driven by script at 160×50, 120×40 and 80×24 with a custom terminal agent: launch, typing, back to the office, quit. At 160×50 a stand-in sending real hook events was clicked in the launcher and matched to its desk.
 
 **Not done**
 
-- Codex is untested (not installed here). Its hooks report no process Swarm can use, so it would show as a separate, outside agent.
+- Codex is untested (not installed here). Its hooks report no process SwarmHQ can use, so it would show as a separate, outside agent.
 - A matched agent is named after its provider in the office, not after its name in the launcher.
 
-## Shared board (not committed)
+## Shared board
 
 The audit found that the board works as storage (8 processes racing for 20 tasks: one winner each), but agents did not look at it: 0 of 3 real Claude Code sessions did with the tools alone.
 
@@ -60,8 +62,8 @@ Goal: four desks you click to start or open a Claude session, its real terminal 
 - Numbered desks: click, or `←` `→` then `w`. `Ctrl+]` or a click on the office gives the keyboard back.
 - `z` for full screen; below 140 columns a terminal takes the whole window while you type.
 - Each session is matched to its desk by exact session id. Clicking a subagent opens its parent's terminal.
-- Workers started in Swarm stay at their desks when idle. Agents from outside still go to the lounge.
-- "Worker N needs you" and the number of running workers in the header. Swarm asks before a quit that would end sessions.
+- Workers started in SwarmHQ stay at their desks when idle. Agents from outside still go to the lounge.
+- "Worker N needs you" and the number of running workers in the header. SwarmHQ asks before a quit that would end sessions.
 - What a terminal shows or is typed into it never reaches the log.
 
 **Checked**
@@ -70,7 +72,7 @@ Goal: four desks you click to start or open a Claude session, its real terminal 
 - Scripted run with a stand-in `claude` at 120×40, 160×50 and 213×55: clicks, typing, switching, scrolling, an outside agent, exit and reuse of a desk, quitting while one session floods output. Done before the "stay at the desk" change, which has its own test.
 - Real Claude Code: one prompt and its reply; two sessions started, matched, seated and ended. It works through cmux's `claude` wrapper.
 
-**Bug fixed:** closing a session that was printing without pause froze Swarm (macOS waits for the output to be read).
+**Bug fixed:** closing a session that was printing without pause froze SwarmHQ (macOS waits for the output to be read).
 
 **Not checked**
 
@@ -79,9 +81,9 @@ Goal: four desks you click to start or open a Claude session, its real terminal 
 
 **Known limits**
 
-- Claude Code takes the mouse wheel itself, so Swarm passes the wheel on. Clicks are not passed on.
+- Claude Code takes the mouse wheel itself, so SwarmHQ passes the wheel on. Clicks are not passed on.
 - Selecting text needs the terminal's modifier key.
-- While a session prints without pause, Swarm uses about 90% of one core.
+- While a session prints without pause, SwarmHQ uses about 90% of one core.
 - Mission Control does not list free desks.
 
 **Later:** simulated terminal in the demo, clicks inside Claude, a video, Codex at a desk.
@@ -119,20 +121,24 @@ Also: Replay reads the rotated log.
 
 ## Known limits
 
-- On `main`, an agent started in a subfolder writes to a separate board. Fixed in the uncommitted work.
 - `↑`/`↓` can jump after sorting Mission Control. People move when the number of desks changes.
 - At 80×24 the Hive's cards clip their words. At 100×30 monitors partly cover the noticeboard.
 - Walkers can overlap briefly when squeezing past each other.
 - Tests cover key translation and click targets, not the main loop; that was checked by script only.
 
+## Rename and pictures (not committed)
+
+- New name in the app (header, wall sign, quit question), README, guides, templates, hero, banner and social preview. Files in `docs/assets` keep their `swarm-` names.
+- All pictures retaken from the real program. New `swarm-desks.gif`: 30 s, three desks and an approval, with a labelled stand-in for Claude Code.
+- Name check: free on crates.io and Homebrew. Taken: npm `swarmhq` (a Docker Swarm tool), the GitHub organisation `swarmhq`, and the .com, .dev and .ai domains. Trademarks not checked.
+
 ## Next
 
-1. Commit and push the launcher and the board changes when decided (reviewed; include the new `src/agents.rs`). CI on Linux runs after a push.
-2. Run `cargo install --path .`, so the installed `swarm` has the desks, the launcher and the new board tools.
-3. Use it for real: one small task, an approval prompt, scrolling back, clicking between desks.
-4. Choose a licence. Decide on the name: [research](docs/research/COMPETITORS.md) found several projects called "swarm".
-5. The repository is public, so `docs/research` and this file are too. Decide whether to keep them there.
-6. Upload `docs/assets/social-preview.png` in the repository settings.
-7. A demo GIF that shows the desks and terminals. The README has a new hero and one picture of them.
+1. Use it for real: one small task, an approval prompt, scrolling back, clicking between desks.
+2. `docs/research` is no longer in the repository (still in its history); it stays on this Mac only. This file is still public: decide whether to keep it there.
+3. Rename the repository to `swarmhq` in its GitHub settings, then change its address in `README.md` (badge, clone, folder).
+4. Upload `docs/assets/social-preview.png` in the repository settings and set the description.
+5. Licence, last: MIT is prepared (`LICENSE`, `Cargo.toml`, README, contributing guide); confirm it and the copyright name.
+6. Commit and push the rest, including the new `swarm-desks.gif` and `LICENSE`. CI on Linux runs after a push.
 
-**Installed on this Mac:** Rust, `pixtuoid` and `pixtuoid-hook` 0.24.0, connected to Claude Code (undo: `pixtuoid disconnect claude-code`). The installed `swarm` command is still the version before the desks: run `cargo install --path .` to update it.
+**Installed on this Mac:** Rust, `pixtuoid` and `pixtuoid-hook` 0.24.0, connected to Claude Code (undo: `pixtuoid disconnect claude-code`). The installed `swarm` has the desks, the launcher and the new board tools (2026-12-31); run `cargo install --path .` again after a change.
