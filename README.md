@@ -1,33 +1,40 @@
 <div align="center">
 
-<img src="docs/assets/swarm-banner.png" alt="Swarm: four pixel-art coding agents at their desks under a night sky" width="100%">
+<img src="docs/assets/swarm-hero.svg" alt="Swarm. Your AI engineering team. One terminal. Office: launch and interact. Mission Control: monitor activity. The Hive: visualise collaboration. Shared Board: coordinate tasks. Terminals: work concurrently. Replay: review sessions." width="100%">
 
 # <img src="docs/assets/swarm-logo.svg" alt="" width="26" height="26"> Swarm
 
-**Watch your AI agents work together.**
+**Run, watch and coordinate AI coding agents from a pixel-art office in your terminal.**
 
-A living pixel-art engineering office for your AI coding agents, directly inside your terminal.
-
+[![CI](https://github.com/vaibhav0509/Agent_Swarm_UI/actions/workflows/ci.yml/badge.svg)](https://github.com/vaibhav0509/Agent_Swarm_UI/actions/workflows/ci.yml)
 ![Rust 2024](https://img.shields.io/badge/Rust-2024_edition-e0af68?style=flat-square&labelColor=1a1b26)
 ![Ratatui](https://img.shields.io/badge/TUI-Ratatui-7dcfff?style=flat-square&labelColor=1a1b26)
 ![MCP over stdio](https://img.shields.io/badge/MCP-stdio-bb9af7?style=flat-square&labelColor=1a1b26)
 ![Telemetry: none](https://img.shields.io/badge/telemetry-none-9ece6a?style=flat-square&labelColor=1a1b26)
 
-[Overview](#overview) · [Demo](#demo) · [Features](#features) · [Quick Start](#quick-start) · [Collaboration](#collaboration) · [Replay](#replay) · [Architecture](#architecture) · [Privacy](#privacy) · [Contributing](#contributing)
+[Quick Start](#quick-start) · [Features](#features) · [Keys](#keys) · [Supported agents](#supported-agents) · [Collaboration](#collaboration) · [Architecture](#architecture) · [Privacy](#privacy) · [Limits](#limits)
 
 </div>
 
 ## Overview
 
-When several coding agents run at once, it is hard to see who is working, who is waiting for you, and who picked up what. Swarm listens to the events your agents already emit and draws them as people in an office: typing when a tool runs, waiting with a flag when they need approval, walking to the noticeboard when they share a task.
+![Four desks: one worker editing, one running a command, one waiting for approval and one free, beside a terminal](docs/assets/terminals.png)
 
-It watches; it does not control. Swarm never starts, steers or stops an agent, and nothing on screen is invented: each state comes from a hook event or a board action.
+<sub>The real program. A labelled stand-in with scripted text takes the place of Claude Code here.</sub>
+
+When several coding agents run at once, it is hard to see who is working, who is waiting for you, and who picked up what. Swarm puts them in one office:
+
+- **Work with them.** Click a free desk to start Claude Code in a real terminal beside the office. Run up to four and switch between them; the others keep going.
+- **See who needs you.** People type when a tool runs and raise a flag when they need approval.
+- **Watch the rest.** Agents you started in other terminals show up too, once [connected](#quick-start).
+
+Swarm does not answer for you: it never approves a tool, sends a prompt or changes Claude's settings. Nothing in the office is invented either: each state comes from a hook event or a board action.
 
 ## Demo
 
 ![Swarm demo: agents claim tasks in the office, then the Hive, Board, Mission Control and Replay views](docs/assets/swarm-demo.gif)
 
-Part of the built-in demo, at normal speed. It is simulated, says so on screen, and needs no agents, keys or network.
+Part of the built-in demo, at normal speed. It shows the views with a simulated team, says so on screen, and needs no agents, keys or network. Desks you can start Claude at are in live mode only.
 
 ```sh
 cargo run --release -- --demo
@@ -40,6 +47,10 @@ cargo run --release -- --demo
 ![The office: Claude, Hermes and Claude 2 working, Codex waiting for approval](docs/assets/office.png)
 
 Each session gets its own look and colour, separate from its provider, and keeps them in every view and in replay. Two Claude sessions are two different people. Desks, a noticeboard, a meeting table and a lounge show working, sharing, handing over and idling. Workers you start in Swarm stay at their numbered desks when idle. The inspector shows the selected agent's state, current task, board activity and recent tool calls.
+
+### Terminals
+
+Four numbered desks each run their own Claude Code session, in the folder Swarm shows (or the one you ran it from). It is the normal program with your own login and settings, including its permission prompts. The header tells you which worker needs you, `z` gives a terminal the whole screen, and Swarm asks before a quit that would end sessions.
 
 ### Mission Control
 
@@ -67,7 +78,7 @@ Play a recorded session back in the same office. See [Replay](#replay) below.
 
 ## Quick Start
 
-You need a recent stable [Rust toolchain](https://rustup.rs) (developed on 1.101) and a truecolour terminal. Developed on macOS; Linux should work but has not been run; Windows is not supported.
+You need a recent stable [Rust toolchain](https://rustup.rs) (developed on 1.101) and a truecolour terminal. Developed on macOS. Linux is tested only by CI; Windows is not supported.
 
 ```sh
 git clone https://github.com/vaibhav0509/Agent_Swarm_UI.git
@@ -75,16 +86,19 @@ cd Agent_Swarm_UI
 cargo run --release -- --demo        # simulated team
 ```
 
-To watch real agents, connect them once. Swarm receives events through [Pixtuoid](https://github.com/pixtuoid/pixtuoid)'s hooks:
+To use it with Claude Code, [install Claude Code](https://code.claude.com/docs/en/setup) and connect it once. Swarm receives events through [Pixtuoid](https://github.com/pixtuoid/pixtuoid)'s hooks:
 
 ```sh
 cargo install pixtuoid pixtuoid-hook
 pixtuoid connect claude-code         # adds hooks to Claude Code's settings; undo with `disconnect`
 cargo install --path .               # puts `swarm` on your PATH
-swarm                                # every connected agent on this machine
+cd /path/to/your/project
+swarm .                              # this project; plain `swarm` shows every folder
 ```
 
-Start your agent sessions **after** connecting: Claude Code reads hooks when a session starts.
+Then click a desk marked **+ Start Claude**, or press `w`. `Ctrl+]` brings you back to the office. Each session uses your Claude plan or API credit as usual, so four cost about as much as four anywhere else.
+
+Start sessions in other terminals **after** connecting: Claude Code reads hooks when a session starts.
 
 **Nobody shows up?**
 
@@ -95,7 +109,7 @@ Start your agent sessions **after** connecting: Claude Code reads hooks when a s
 | Mode | Command | What it shows |
 |---|---|---|
 | Demo | `swarm --demo` | A scripted, simulated team. Writes nothing |
-| Live | `swarm` or `swarm <folder>` | Connected agents, everywhere or under one folder |
+| Live | `swarm` or `swarm <folder>` | Four desks for Claude Code, and connected agents everywhere or under one folder |
 | Replay | `swarm --replay [folder]` | What was recorded while Swarm was open |
 | Board | `swarm mcp [folder]` | No screen: the MCP server that agents talk to |
 
@@ -103,31 +117,44 @@ Without installing, use `cargo run --release -- <arguments>`, for example `cargo
 
 ### Keys
 
+**In the office**
+
 | Key | Action |
 |---|---|
+| Click a desk, or `←` `→` then `w` | Start Claude Code there, or go back to typing in it |
+| `z` | Terminal on the whole screen, or beside the office |
 | `1`–`5`, `Tab`, `Shift+Tab` | Office, Mission Control, Hive, Board, Replay; next; previous |
 | `↑` `↓`, `Enter`, `Esc` | Pick an agent, open details, close |
 | `n` | Follow a task in the Hive and Board |
 | `s`, `f` | Sort, filter Mission Control |
 | `p` | Hold the event feed |
-| Click a desk, or `←` `→` then `w` | Start Claude Code at one of the four numbered desks, or go back to typing in it |
-| `Ctrl+]`, or click the office | From Claude's terminal back to the office. Every other key there goes to Claude |
-| `z` | Terminal on the whole screen, or beside the office |
-| Wheel, `Shift+PgUp` `Shift+PgDn` | Scroll a terminal back; typing returns to the end |
 | `t`, `m` | Next theme, still office |
-| `Space`, `←` `→`, `,` `.` | Play or pause, seek 5 s, previous or next event |
-| `+` `-`, `r` | Speed 0.5x to 8x, restart |
 | `?`, `q` | Help, quit |
 
-160×50 or larger shows everything. The pixel office needs about 60×30; below that it becomes a text list.
+**In a terminal**
+
+| Key | Action |
+|---|---|
+| **`Ctrl+]`**, or click the office | Back to the office |
+| Mouse wheel | Passed to Claude Code, which scrolls itself |
+| Everything else | Goes to Claude, `Esc` and `Ctrl+C` included |
+
+**In the demo and Replay**
+
+| Key | Action |
+|---|---|
+| `Space`, `←` `→`, `,` `.` | Play or pause, seek 5 s, previous or next event |
+| `+` `-`, `r` | Speed 0.5x to 8x, restart |
+
+160×50 or larger shows everything. The pixel office needs about 60×30; below that it becomes a text list. From 140 columns a terminal sits beside the office; in a narrower window it takes the whole screen while you type.
 
 ## Supported agents
 
-| Provider | Live monitoring | Session history | Collaboration |
-|---|---|---|---|
-| Claude Code | Yes, run with real sessions and subagents | Recorded while Swarm is open | Yes, tested through MCP |
-| Codex, Copilot CLI, Hermes, opencode, Grok, Antigravity, OpenClaw, Kimi and others Pixtuoid 0.24 decodes | Experimental: not verified in Swarm | Same, if live works | Any MCP client that can start a stdio server; not verified |
-| Other MCP clients | No | Board actions only | Shown as a "board only" card |
+| Provider | Runs at a desk | Live monitoring | Session history | Collaboration |
+|---|---|---|---|---|
+| Claude Code | Yes | Yes, run with real sessions and subagents | Recorded while Swarm is open | Yes, tested through MCP |
+| Codex, Copilot CLI, Hermes, opencode, Grok, Antigravity, OpenClaw, Kimi and others Pixtuoid 0.24 decodes | No | Experimental: not verified in Swarm | Same, if live works | Any MCP client that can start a stdio server; not verified |
+| Other MCP clients | No | No | Board actions only | Shown as a "board only" card |
 
 Run `pixtuoid sources` for the full provider list. Swarm uses hooks only, so a provider that Pixtuoid follows by reading transcripts will not appear. To add a provider, contribute a decoder to Pixtuoid; Swarm needs no change to show it.
 
@@ -181,12 +208,14 @@ flowchart LR
   F --> M
   L --> P[Replay player]
   F --> P
+  T[Four terminals<br/>in memory only] -->|run| A
+  T --> V
   D[Demo script] --> P
   P --> M
   M --> V[Office · Mission Control · Hive · Board · Replay]
 ```
 
-Live, demo and replay share one model, so what you see in a demo is what the real pipeline draws. The source is about 7,000 lines of Rust. Details: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+Terminals have no arrow to the log because there is none: what they show is drawn and forgotten. Live, demo and replay share one model, so what you see in a demo is what the real pipeline draws. The source is about 8,000 lines of Rust. Details: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Privacy
 
@@ -209,8 +238,8 @@ Hook events and board names are not authenticated: any program running as you ca
 ## Limits
 
 - Up to four Claude Code sessions can run inside Swarm. Quitting Swarm ends them (it asks first). Sessions started elsewhere are only watched, and a subagent has no terminal of its own: clicking it opens its parent's.
-- Below 140 columns a terminal takes the whole window while you type in it.
-- Swarm uses the mouse, so selecting text needs your terminal's modifier key, often `Shift` or `Option`.
+- Clicks inside a terminal only select it; they do not reach Claude Code.
+- Swarm uses the mouse in live mode, so selecting text needs your terminal's modifier key, often `Shift` or `Option`.
 - There is no "error" state: the hooks used here do not report failed tool calls.
 - "Between calls" lasts up to 20 s (60 s for a subagent) before an agent counts as idle, because no event marks the end of a turn.
 - A finished Claude subagent stays in the office until its parent session ends.
@@ -222,6 +251,6 @@ Bug reports and pull requests are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md
 
 ## Credits and licence
 
-Swarm is an independent project built on two libraries from [Pixtuoid](https://github.com/pixtuoid/pixtuoid) (MIT, © 2026 Ivan Wang): `pixtuoid-core` for hook decoding and agent state, and `pixtuoid-scene` for colour themes and drawing primitives. The office, characters, movement, views, board, replay and demo are Swarm's own. Terminal rendering is by [Ratatui](https://ratatui.rs). Third-party notices are in [third_party](third_party).
+Swarm is an independent project built on two libraries from [Pixtuoid](https://github.com/pixtuoid/pixtuoid) (MIT, © 2026 Ivan Wang): `pixtuoid-core` for hook decoding and agent state, and `pixtuoid-scene` for colour themes and drawing primitives. The office, characters, movement, views, board, replay and demo are Swarm's own. The interface is built with [Ratatui](https://ratatui.rs); the terminals with [portable-pty](https://github.com/wezterm/wezterm) and [tui-term](https://github.com/a-kenji/tui-term) (both MIT). Third-party notices are in [third_party](third_party).
 
 Swarm itself has **no licence yet**, so all rights are reserved for now.

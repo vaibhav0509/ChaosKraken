@@ -35,4 +35,4 @@ venv/bin/python tools/capture.py shots.json out/   # format described in the scr
 venv/bin/python tools/brand.py out/frame.png       # logo, banner, social preview
 ```
 
-Use only `--demo` for published images, so no real paths or tasks appear.
+Use only `--demo` for published images, so no real paths or tasks appear. The one exception is `terminals.png`: live mode with a stand-in `claude` that says so on screen.
