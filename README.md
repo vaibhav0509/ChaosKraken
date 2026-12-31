@@ -86,6 +86,12 @@ swarm                                # every connected agent on this machine
 
 Start your agent sessions **after** connecting: Claude Code reads hooks when a session starts.
 
+**Nobody shows up?**
+
+- `pixtuoid-hook: command not found`: `~/.cargo/bin` is not on the PATH of the terminal running your agent. Open a new terminal, or link it into a folder that is: `ln -s ~/.cargo/bin/pixtuoid-hook ~/.local/bin/`.
+- `swarm <folder>` hides agents working elsewhere. Run plain `swarm` to see them all.
+- Restart agent sessions that were open before you connected. `pixtuoid doctor` checks the rest.
+
 | Mode | Command | What it shows |
 |---|---|---|
 | Demo | `swarm --demo` | A scripted, simulated team. Writes nothing |
