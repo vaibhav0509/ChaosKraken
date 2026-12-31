@@ -3,11 +3,12 @@
 use std::time::{Duration, SystemTime};
 
 use ratatui::Frame;
-use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::layout::{Constraint, Layout, Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Clear, Padding, Paragraph, Wrap};
 
+use crate::agents::Launcher;
 use crate::art::{Look, px};
 use crate::labels;
 use crate::model::{Entry, Model, busy, clean, grouped};
@@ -93,6 +94,10 @@ pub struct Ui {
     pub zoom: bool,
     /// The keyboard belongs to the agent's terminal.
     pub typing: bool,
+    /// Asking what to start at the chosen desk.
+    pub launcher: Option<Launcher>,
+    /// What was started last, offered first the next time.
+    pub last_program: usize,
     /// Asking whether to end the running agents and quit.
     pub quitting: bool,
     /// Something that went wrong, until the next key.
@@ -238,11 +243,15 @@ fn terminal(f: &mut Frame, area: Rect, view: &View, p: Palette) {
             (Some(code), _) => (format!(" ○ EXITED {code} · Enter closes "), p.muted),
             (_, 1..) => (format!(" ↑ {} LINES BACK ", t.back()), p.waiting),
             _ if focused => (" ● FOCUSED ".into(), p.working),
+            _ if !term::observed(view.model, &t.session) => {
+                (" ● RUNNING · activity unavailable ".into(), p.muted)
+            }
             _ => (" ● RUNNING · w to type ".into(), p.muted),
         },
     };
     let folder = term.map_or(String::new(), |t| format!("· {} ", clean(&t.folder)));
-    let title = format!(" WORKER {} · CLAUDE CODE {folder}", desk + 1);
+    let name = term.map_or(String::new(), |t| format!("· {} ", t.name.to_uppercase()));
+    let title = format!(" WORKER {} {name}{folder}", desk + 1);
     let title = Line::styled(title, Style::new().fg(color).add_modifier(Modifier::BOLD));
     let block = Block::bordered()
         .border_type(BorderType::Rounded)
@@ -260,7 +269,7 @@ fn terminal(f: &mut Frame, area: Rect, view: &View, p: Palette) {
             height: 1,
             ..inner
         };
-        let text = Line::raw("+ Press w or click here to start Claude Code").centered();
+        let text = Line::raw("+ Press w or click here to start an agent").centered();
         f.render_widget(text.style(Style::new().fg(p.secondary)), middle);
     }
 }
@@ -462,10 +471,13 @@ fn nav(f: &mut Frame, area: Rect, tab: Tab, p: Palette) {
 
 fn footer(f: &mut Frame, area: Rect, view: &View, p: Palette) {
     let keys: &[(&str, &str)] = match view.ui.tab {
-        _ if view.ui.typing => &[("Ctrl+]", "back to the office · all other keys go to Claude")],
+        _ if view.ui.typing => &[(
+            "Ctrl+]",
+            "back to the office · all other keys go to the agent",
+        )],
         Tab::Office => &[
             ("←→", "desk"),
-            ("w", "Claude"),
+            ("w", "work"),
             ("z", "full"),
             ("Tab", "view"),
             ("↑↓", "agent"),
@@ -808,16 +820,88 @@ fn compact(f: &mut Frame, area: Rect, view: &View, p: Palette) {
     f.render_widget(Paragraph::new(lines).block(panel(title, p)), area);
 }
 
-fn overlay(f: &mut Frame, area: Rect, w: u16, h: u16) -> Rect {
+fn middle(area: Rect, w: u16, h: u16) -> Rect {
     let (w, h) = (w.min(area.width), h.min(area.height));
-    let rect = Rect::new(
+    Rect::new(
         area.x + (area.width - w) / 2,
         area.y + (area.height - h) / 2,
         w,
         h,
-    );
+    )
+}
+
+fn overlay(f: &mut Frame, area: Rect, w: u16, h: u16) -> Rect {
+    let rect = middle(area, w, h);
     f.render_widget(Clear, rect);
     rect
+}
+
+/// The launcher's box, its rows of programs, and the first program shown.
+fn launcher_areas(screen: Rect, launcher: &Launcher) -> (Rect, Rect, usize) {
+    let n = launcher.programs.len() as u16;
+    // Around the rows: border, a blank line, the note (two rows) and the keys.
+    let outer = middle(screen, 62, n.saturating_add(7));
+    let rows = Rect {
+        x: outer.x + 2,
+        y: outer.y + 1,
+        width: outer.width.saturating_sub(4),
+        height: n.min(outer.height.saturating_sub(7)),
+    };
+    let first = (launcher.picked + 1).saturating_sub(rows.height.into());
+    (outer, rows, first)
+}
+
+/// The program in the launcher at a cell of the screen.
+pub fn program_at(screen: Rect, launcher: &Launcher, at: Position) -> Option<usize> {
+    let (_, rows, first) = launcher_areas(screen, launcher);
+    rows.contains(at)
+        .then(|| first + usize::from(at.y - rows.y))
+}
+
+fn launch(f: &mut Frame, launcher: &Launcher, desk: usize, p: Palette) {
+    let (outer, rows, first) = launcher_areas(f.area(), launcher);
+    f.render_widget(Clear, outer);
+    let title = format!(" START AT DESK {} ", desk + 1);
+    f.render_widget(panel(title, p), outer);
+    let shown = launcher.programs.iter().enumerate().skip(first);
+    let lines = shown.take(rows.height.into()).map(|(i, program)| {
+        let (mark, ink) = if i == launcher.picked {
+            ("▸ ", p.accent)
+        } else {
+            ("  ", p.text)
+        };
+        let (state, tone) = if program.installed() {
+            (clean(&program.command), p.muted)
+        } else {
+            ("not found".into(), p.waiting)
+        };
+        Line::from(vec![
+            Span::styled(
+                format!("{mark}{:<24} ", fit(&program.name, 24)),
+                Style::new().fg(ink),
+            ),
+            Span::styled(fit(&state, 30), Style::new().fg(tone)),
+        ])
+    });
+    f.render_widget(Paragraph::new(lines.collect::<Vec<_>>()), rows);
+    let below = Rect {
+        y: rows.bottom() + 1,
+        height: 4,
+        ..rows
+    };
+    let (note, tone) = match &launcher.problem {
+        Some(problem) => (clean(problem), p.error),
+        None => (
+            "Add your own in ~/.config/swarm/agents.json".to_string(),
+            p.muted,
+        ),
+    };
+    let [note_area, keys] =
+        Layout::vertical([Constraint::Length(3), Constraint::Length(1)]).areas(below);
+    let note = Paragraph::new(note).wrap(Wrap { trim: true });
+    f.render_widget(note.style(Style::new().fg(tone)), note_area);
+    let text = "↑↓ choose   Enter or click starts   Esc closes";
+    f.render_widget(Line::styled(text, Style::new().fg(p.secondary)), keys);
 }
 
 pub fn draw(f: &mut Frame, view: &View, office: &Office) {
@@ -898,9 +982,9 @@ pub fn draw(f: &mut Frame, view: &View, office: &Office) {
     }
     if view.ui.help {
         let text = [
-            ("click", "a desk to start Claude, an agent to see it"),
+            ("click", "a desk to start an agent, an agent to see it"),
             ("← →", "choose one of the four desks"),
-            ("w", "start Claude there, or type in its terminal"),
+            ("w", "start an agent there, or type in its terminal"),
             ("z", "terminal on the whole screen, or beside"),
             ("wheel", "scroll a terminal back, also ⇧PgUp ⇧PgDn"),
             ("Ctrl+]", "from the terminal back to the office"),
@@ -930,13 +1014,16 @@ pub fn draw(f: &mut Frame, view: &View, office: &Office) {
         let text = text.to_vec();
         f.render_widget(Paragraph::new(text).block(panel(" KEYS ", p)), rect);
     }
+    if let Some(launcher) = &view.ui.launcher {
+        launch(f, launcher, view.ui.desk, p);
+    }
     let ask = if view.ui.quitting {
         let n = view.terms.iter().flatten().filter(|t| t.running()).count();
         let what = if n == 1 { "session is" } else { "sessions are" };
         Some((
             " QUIT SWARM ",
             format!(
-                "{n} Claude {what} still running here. Quitting ends what swarm started; agents started elsewhere are not touched.\n\ny  end and quit      any other key  stay"
+                "{n} {what} still running here. Quitting ends what swarm started; agents started elsewhere are not touched.\n\ny  end and quit      any other key  stay"
             ),
         ))
     } else {

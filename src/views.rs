@@ -608,6 +608,15 @@ pub fn board(f: &mut Frame, area: Rect, view: &View, p: Palette) {
                 _ => (&t["owner"], &t["done_at"], "done by"),
             };
             let who = text(who);
+            let waits = match column {
+                0 => t["after"].as_array().into_iter().flatten(),
+                _ => None.into_iter().flatten(),
+            };
+            let waits: Vec<_> = waits.filter_map(Value::as_u64).collect();
+            let waits = match waits.is_empty() {
+                true => String::new(),
+                false => format!("  waits for {}", crate::board::numbers(&waits)),
+            };
             let width = usize::from(card.width.saturating_sub(3));
             let bar = || Span::styled("▌ ", Style::new().fg(color));
             let muted = Style::new().fg(p.muted);
@@ -630,6 +639,7 @@ pub fn board(f: &mut Frame, area: Rect, view: &View, p: Palette) {
                         format!("#{:02}", t["id"].as_u64().unwrap_or(0)),
                         Style::new().fg(color),
                     ),
+                    Span::styled(waits, Style::new().fg(p.waiting)),
                     Span::styled(format!("  {}", ago(when)), muted),
                 ]),
             ];

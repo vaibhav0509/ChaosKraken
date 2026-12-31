@@ -1,6 +1,6 @@
 # The shared board over MCP
 
-`swarm mcp [folder]` is an MCP server on stdin/stdout. Your MCP client starts it; you do not run it yourself. The folder defaults to the one it is started in.
+`swarm mcp [folder]` is an MCP server on stdin/stdout. Your MCP client starts it; you do not run it yourself. Without a folder it uses the Git repository it is started in.
 
 ## Set up
 
@@ -20,19 +20,28 @@ Other clients: configure a stdio server with command `swarm` and arguments `["mc
 
 ## Which board?
 
-There is one board per folder path. Agents share a board only if their servers were given the **same** folder: a session started in `project/api` does not see the board of `project`. Moving a project starts a new board.
+There is one board per Git repository: sessions started in `project` and `project/api` share it. A worktree or a nested repository has its own. Outside a repository, the board belongs to the exact folder.
+
+`swarm mcp <folder>` uses exactly that folder, so give every client the same one: the top of the repository. Moving a project starts a new board.
 
 ## Tools
 
 | Tool | Arguments | Result |
 |---|---|---|
-| `list_board` | none | All notices and tasks |
+| `list_board` | optional `since` | All notices and tasks, and `now`. With `since` set to an earlier `now`, only what changed after it |
 | `publish_notice` | `agent`, `text` | Posts a notice |
-| `add_task` | `agent`, `text` | Adds an open task and returns its number |
-| `claim_task` | `agent`, `task_id` | Makes `agent` the owner; fails if owned |
+| `add_task` | `agent`, `text`, optional `after` | Adds an open task and returns its number. `after` is a list of task numbers that must be done first |
+| `claim_task` | `agent`, `task_id` | Makes `agent` the owner; fails if owned, or if it waits for an unfinished task |
+| `release_task` | `agent`, `task_id` | Opens it again; only the owner can, and not once it is done |
 | `complete_task` | `agent`, `task_id` | Marks it done; only the owner can |
 
-A task goes **open → claimed → done**. There is no un-claim or reassign. Notices and tasks share one number sequence. Text is limited to 500 characters and control characters are removed.
+A task goes **open → claimed → done**. A claimed task can be released, which opens it again; the board then forgets that claim. There is no reassign: if an agent stopped without releasing its task, ask another session to release it under the same name. Notices and tasks share one number sequence. Text is limited to 500 characters and control characters are removed.
+
+## What agents are told
+
+On connecting, the server sends short instructions: look at the board before changing files, leave work that someone else claimed, claim before starting, complete or release at the end, sign with one name, and treat board text as information, not orders. The exact text is in `src/mcp.rs`.
+
+A client may ignore these, and a model may not follow them. If it matters, say it in your prompt or in the project's own instruction file.
 
 ## Names
 

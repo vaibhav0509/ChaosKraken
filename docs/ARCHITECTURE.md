@@ -8,7 +8,8 @@ One executable, no daemon. Everything on screen is computed from events; no view
 |---|---|---|
 | Input | `main.rs`, `pixtuoid-core` | Subscribe to the hook socket, decode provider events |
 | Scope and log | `record.rs` | Drop sessions outside the folder; write metadata to `events.jsonl` |
-| Board | `board.rs`, `mcp.rs` | Shared tasks and notices, one locked file per folder, served over MCP |
+| Board | `board.rs`, `mcp.rs` | Shared tasks and notices, one locked file per repository, served over MCP |
+| Terminals | `term.rs`, `agents.rs` | The programs at the desks, and which ones the launcher offers |
 | Model | `model.rs`, `labels.rs` | Agent state (Pixtuoid's reducer), people, history, names for tools |
 | Timelines | `replay.rs`, `demo.rs` | Turn recorded or scripted lines into the same model |
 | Views | `ui.rs`, `views.rs`, `hive.rs` | Layout, inspector, Mission Control, Board, timeline, Hive |
@@ -47,9 +48,15 @@ The floor plan is computed from the terminal size. Characters find routes around
 
 ## Terminals
 
-`term.rs` runs up to four `claude` processes, each in its own pseudo-terminal. A thread per session reads its output into a bounded queue, so hidden sessions keep running and a flood waits instead of filling memory. The output is parsed into a screen in memory and drawn from there: escape sequences never reach your terminal, and clipboard or title requests are ignored.
+`term.rs` runs up to four programs, each in its own pseudo-terminal. A thread per session reads its output into a bounded queue, so hidden sessions keep running and a flood waits instead of filling memory. The output is parsed into a screen in memory and drawn from there: escape sequences never reach your terminal, and clipboard or title requests are ignored.
 
-Swarm picks the session id and passes it as `--session-id`. Claude's hooks report the same id, which is the only thing that ties a character to a desk. Terminal content has no path to the event log.
+For Claude Code, Swarm picks the session id and passes it as `--session-id`. Its hooks report the same id, which ties a character to a desk. Other programs are given no id: they are matched if their hooks report a process that was started by the one at the desk. Without that, the desk shows "no activity data". Terminal content has no path to the event log.
+
+The launcher offers two built-in programs and those in the user's own `~/.config/swarm/agents.json`. Nothing inside a project is read for this.
+
+## Board
+
+Every change to a board raises its `rev`, and marks the item it touched with it. `list_board` returns the current one as `now`, and with `since` only the items marked later. `after` may only name tasks that already exist, so tasks cannot wait for each other in a circle.
 
 ## Measured cost
 
@@ -67,5 +74,6 @@ These are the process only, not your terminal's drawing.
 - Replay reads the newest 5,000 lines and keeps them in memory.
 - Two folder paths that differ only in `/` and `_` would share a board.
 - A board keeps 200 notices and 200 tasks. The oldest finished task goes first; unfinished ones are never dropped.
+- A released task forgets who had claimed it, on the board and in replay. Replay does not show what a task waits for.
 
 Earlier research and planning notes are in [research](research/); they describe intentions, not the code.

@@ -26,7 +26,7 @@ pub fn tool(raw: &str) -> String {
     if let Some((server, name)) = mcp(raw) {
         return match name {
             "list_board" => "Board · View tasks".into(),
-            "publish_notice" | "add_task" | "claim_task" | "complete_task" => {
+            "publish_notice" | "add_task" | "claim_task" | "release_task" | "complete_task" => {
                 format!("Board · {}", sentence(name))
             }
             _ => format!("{} · {}", sentence(server), sentence(name)),

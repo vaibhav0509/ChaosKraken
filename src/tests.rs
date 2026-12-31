@@ -422,12 +422,87 @@ fn mcp_answers_requests_and_ignores_notifications() {
     let ask = |m: serde_json::Value| mcp::handle(&path, &m);
     assert!(ask(serde_json::json!({"method": "notifications/initialized"})).is_none());
     let listed = ask(serde_json::json!({"id": 1, "method": "tools/list"})).unwrap();
-    assert_eq!(listed["result"]["tools"].as_array().unwrap().len(), 5);
+    assert_eq!(listed["result"]["tools"].as_array().unwrap().len(), 6);
+    let hello = ask(serde_json::json!({"id": 0, "method": "initialize"})).unwrap();
+    let told = hello["result"]["instructions"].as_str().unwrap();
+    // Every tool the instructions send agents to must exist.
+    for tool in listed["result"]["tools"].as_array().unwrap() {
+        assert!(told.contains(tool["name"].as_str().unwrap()), "{tool}");
+    }
     let posted = ask(serde_json::json!({"id": 2, "method": "tools/call",
         "params": {"name": "publish_notice", "arguments": {"agent": "a", "text": "hi"}}}))
     .unwrap();
     assert_eq!(posted["result"]["isError"], false);
     assert_eq!(board::read(&path)["notices"][0]["text"], "hi");
+}
+
+#[test]
+fn tasks_wait_for_others_and_can_be_given_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("b.json");
+    let by = |agent: &str, tool: &str, mut args: serde_json::Value| {
+        args["agent"] = agent.into();
+        board::call(&path, tool, &args)
+    };
+    let id = |n: u64| serde_json::json!({"task_id": n});
+    let add = |after: serde_json::Value| {
+        by(
+            "a",
+            "add_task",
+            serde_json::json!({"text": "x", "after": after}),
+        )
+    };
+    add(serde_json::Value::Null).unwrap();
+    add(serde_json::json!([1])).unwrap();
+    for wrong in [
+        serde_json::json!([9]),
+        serde_json::json!(["1"]),
+        serde_json::json!(1),
+    ] {
+        assert!(add(wrong).is_err());
+    }
+    let refused = by("b", "claim_task", id(2)).unwrap_err().to_string();
+    assert!(refused.contains("#01"), "{refused}");
+
+    by("b", "claim_task", id(1)).unwrap();
+    assert!(by("c", "release_task", id(1)).is_err());
+    by("b", "release_task", id(1)).unwrap();
+    by("c", "claim_task", id(1)).unwrap();
+    by("c", "complete_task", id(1)).unwrap();
+    assert!(by("c", "release_task", id(1)).is_err());
+    by("b", "claim_task", id(2)).unwrap();
+}
+
+#[test]
+fn a_reader_can_ask_for_only_what_changed() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("b.json");
+    let act = |tool: &str, args: serde_json::Value| board::call(&path, tool, &args).unwrap();
+    let list = |since: u64| -> (u64, usize, Vec<u64>) {
+        let said = act("list_board", serde_json::json!({"since": since}));
+        let board: serde_json::Value =
+            serde_json::from_str(said.split_once('\n').unwrap().1).unwrap();
+        let tasks = board["tasks"].as_array().unwrap().iter();
+        (
+            board["now"].as_u64().unwrap(),
+            board["notices"].as_array().unwrap().len(),
+            tasks.map(|t| t["id"].as_u64().unwrap()).collect(),
+        )
+    };
+    let text = serde_json::json!({"agent": "a", "text": "x"});
+    act("add_task", text.clone());
+    act("add_task", text.clone());
+    act("publish_notice", text);
+    let (now, notices, tasks) = list(0);
+    assert_eq!((notices, tasks), (1, vec![1, 2]));
+    assert_eq!(list(now), (now, 0, vec![]));
+    let claim = serde_json::json!({"agent": "b", "task_id": 1});
+    act("claim_task", claim.clone());
+    assert_eq!(list(now), (now + 1, 0, vec![1]));
+    act("release_task", claim);
+    assert_eq!(list(now + 1), (now + 2, 0, vec![1]));
+    // From a board that has since been deleted: everything, not nothing.
+    assert_eq!(list(999).2, [1, 2]);
 }
 
 /// Real subagents spend most of their time between calls: not idle, and not claimed to work.
@@ -981,4 +1056,185 @@ fn desks_belong_to_sessions_and_can_be_clicked() {
     let nav = Rect::new(0, 1, 160, 1);
     let at = |x| ui::tab_at(nav, Tab::Office, x);
     assert_eq!((at(0), at(12), at(159)), (Some('1'), Some('2'), None));
+}
+
+#[test]
+fn only_sound_agent_files_are_accepted() {
+    let ok = r#"[{"name": "My Agent", "command": "my-agent", "args": ["--tui"]},
+        {"name": "Other", "command": "/opt/other"}]"#;
+    let programs = agents::parse(ok).unwrap();
+    assert_eq!(programs.len(), 2);
+    assert_eq!(programs[0].args, ["--tui"]);
+    assert!(!programs[0].takes_id && !programs[1].installed());
+    for (bad, why) in [
+        (r#"{"name": "a"}"#, "list"),
+        (r#"[{"name": "a"}]"#, "`command` is missing"),
+        (r#"[{"name": "a", "command": "./a"}]"#, "full path"),
+        (r#"[{"name": "a", "command": "a", "args": "x"}]"#, "a list"),
+        (r#"[{"name": "a", "command": "a", "args": [1]}]"#, "text"),
+        (r#"[{"name": "Codex CLI", "command": "a"}]"#, "twice"),
+    ] {
+        let e = format!("{:#}", agents::parse(bad).unwrap_err());
+        assert!(e.contains(why), "{bad}: {e}");
+    }
+}
+
+/// The launcher shows every program, and a click finds the row it is drawn in.
+#[test]
+fn the_launcher_starts_what_is_clicked() {
+    use ratatui::layout::{Position, Rect};
+    let model = Model::new("/repo".into(), SystemTime::now());
+    let many = (0..30).map(|i| format!(r#"{{"name": "Agent {i}.", "command": "/no/a{i}"}}"#));
+    let text = format!("[{}]", many.collect::<Vec<_>>().join(","));
+    for (w, h) in [(60, 18), (120, 40), (213, 55)] {
+        for picked in [0, 17, 29] {
+            let launcher = agents::Launcher {
+                programs: agents::parse(&text).unwrap(),
+                picked,
+                problem: None,
+            };
+            let ui = Ui {
+                launcher: Some(launcher),
+                ..Ui::default()
+            };
+            let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
+            let view = ui::View {
+                model: &model,
+                ui: &ui,
+                mode: Mode::Live,
+                title: "repo",
+                playback: None,
+                cast: None,
+                summary: false,
+                now: model.started,
+                terms: &[],
+            };
+            term.draw(|f| ui::draw(f, &view, &office::Office::new()))
+                .unwrap();
+            let shown = term.backend().to_string();
+            assert!(shown.contains("Esc closes") && shown.contains("not found"));
+            let row = shown
+                .lines()
+                .position(|l| l.contains(&format!("▸ Agent {picked}.")))
+                .unwrap_or_else(|| panic!("{w}x{h} {picked}\n{shown}"));
+            let at = |x, y| {
+                let screen = Rect::new(0, 0, w, h);
+                ui::program_at(screen, ui.launcher.as_ref().unwrap(), Position::new(x, y))
+            };
+            assert_eq!(at(w / 2, row as u16), Some(picked));
+            assert_eq!(at(0, 0), None);
+        }
+    }
+}
+
+/// A program that takes no session id is found by its process, and keeps its desk when it
+/// starts another agent itself.
+#[tokio::test]
+async fn a_desk_finds_its_session_by_process() {
+    use pixtuoid_core::source::PidIdentity;
+    let program = agents::Program {
+        name: "Stand-in".into(),
+        command: "/bin/sh".into(),
+        args: [
+            "-c",
+            "sleep 60 & echo one:$!:; sleep 60 & echo two:$!:; wait",
+        ]
+        .map(String::from)
+        .into(),
+        takes_id: false,
+    };
+    let mut t = Term::launch(&program, Path::new("/tmp")).unwrap();
+    until(&mut t, |t| t.text().contains("two:")).await;
+    let text = t.text();
+    let pid = |name: &str| -> i32 {
+        let rest = text.split(name).nth(1).unwrap();
+        rest.split(':').next().unwrap().parse().unwrap()
+    };
+    let (one, two) = (pid("one:"), pid("two:"));
+    let mut terms = [None, Some(t)];
+    let start = SystemTime::now();
+    let mut model = Model::new("/repo".into(), start);
+    let mut seen = std::collections::HashSet::new();
+    let mut arrive = |model: &mut Model, n: u32, session: &str, pid: i32| {
+        let line = serde_json::json!({"type": "session.started", "provider": "dsh",
+            "session": session, "folder": "/repo", "agent": n.to_string(), "ts": 1});
+        model.play(&line, start);
+        let mut all = model.scene.agents.values_mut();
+        let slot = all.find(|a| &*a.session_id == session).unwrap();
+        slot.pid = Some(PidIdentity::new(pid, None));
+        term::link(&mut terms, model, &mut seen);
+        terms[1].as_ref().unwrap().session.clone()
+    };
+    let none = arrive(&mut model, 1, "outside", std::process::id() as i32);
+    assert!(!term::observed(&model, &none));
+    assert_eq!(arrive(&mut model, 2, "own", one), "own");
+    assert_eq!(arrive(&mut model, 3, "nested", two), "own");
+    // The same process with a new conversation is still the one at the desk.
+    assert_eq!(arrive(&mut model, 4, "next", one), "next");
+}
+
+#[test]
+fn folders_of_one_repository_share_a_board() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, repo) = (dir.path().join("state"), dir.path().join("repo"));
+    let (sub, nested) = (repo.join("api/src"), repo.join("vendor/lib"));
+    for d in [&sub, &nested, &repo.join(".git"), &nested.join(".git")] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    assert_eq!(board::home(&sub), repo);
+    assert_eq!(board::home(&nested), nested);
+    let whole = board::path_for(&state, &repo).unwrap();
+    assert_eq!(board::paths_for(&state, &repo).unwrap().len(), 1);
+    // A board made for the subfolder before is still shown.
+    let own = board::path_for(&state, &sub).unwrap();
+    assert_eq!(board::paths_for(&state, &sub).unwrap(), [whole, own]);
+}
+
+/// Two projects both have a task 1; only the one on the same board counts.
+#[test]
+fn a_task_waits_only_for_tasks_on_its_own_board() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = [dir.path().join("a.json"), dir.path().join("b.json")];
+    let act = |path: &Path, tool: &str, args: serde_json::Value| {
+        board::call(path, tool, &args).unwrap();
+    };
+    let first = serde_json::json!({"agent": "a", "text": "first", "task_id": 1});
+    let second = serde_json::json!({"agent": "a", "text": "second", "after": [1]});
+    for path in &paths {
+        act(path, "add_task", first.clone());
+    }
+    act(&paths[0], "add_task", second);
+    let shown = || {
+        let now = SystemTime::now();
+        let mut model = Model::new("/repo".into(), now);
+        model.board = board::read_all(&paths);
+        let ui = Ui {
+            tab: Tab::Board,
+            ..Ui::default()
+        };
+        let view = ui::View {
+            model: &model,
+            ui: &ui,
+            mode: Mode::Live,
+            title: "repo",
+            playback: None,
+            cast: None,
+            summary: false,
+            now,
+            terms: &[],
+        };
+        let mut term = Terminal::new(TestBackend::new(120, 40)).unwrap();
+        term.draw(|f| ui::draw(f, &view, &office::Office::new()))
+            .unwrap();
+        term.backend().to_string()
+    };
+    let before = shown();
+    assert!(before.contains("waits for #01"), "{before}");
+    act(&paths[0], "claim_task", first.clone());
+    act(&paths[0], "complete_task", first.clone());
+    let after = shown();
+    assert!(
+        after.contains("second") && !after.contains("waits for"),
+        "{after}"
+    );
 }

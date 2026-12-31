@@ -117,6 +117,7 @@ fn board_lines(shared: &Value) -> impl Iterator<Item = (u64, Value)> {
         out.push(line(&n["at"], "publish_notice", args));
     }
     for t in shared["tasks"].as_array().into_iter().flatten() {
+        // `after` is left out: a task it names may be gone, and what was claimed was allowed.
         let (ts, mut added) = line(
             &t["at"],
             "add_task",

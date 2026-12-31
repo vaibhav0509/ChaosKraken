@@ -2,6 +2,7 @@
 //!
 //! Hooks are not authenticated: any process of this user can write to the socket.
 
+mod agents;
 mod art;
 mod board;
 mod demo;
@@ -64,19 +65,28 @@ fn take(
     Ok(Some(line.to_string()))
 }
 
-/// Puts the keyboard in the chosen worker's terminal, starting Claude there if it is free.
-fn work(view: &mut Ui, terms: &mut [Option<Term>], folder: &Path) {
-    let slot = &mut terms[view.desk];
-    if slot.is_none() {
-        match Term::claude(folder) {
-            Ok(t) => *slot = Some(t),
-            Err(e) => {
-                view.notice = Some(format!("{e:#}"));
-                return;
-            }
-        }
+/// Puts the keyboard in the chosen worker's terminal, or asks what to start at a free desk.
+fn work(view: &mut Ui, terms: &[Option<Term>]) {
+    view.tab = Tab::Office;
+    view.typing = terms[view.desk].is_some();
+    if !view.typing {
+        view.launcher = Some(agents::launcher(view.last_program));
     }
-    (view.tab, view.typing) = (Tab::Office, true);
+}
+
+/// Starts what the launcher has picked at the chosen desk.
+fn start(view: &mut Ui, terms: &mut [Option<Term>], folder: &Path) {
+    let Some(launcher) = view.launcher.take() else {
+        return;
+    };
+    match Term::launch(&launcher.programs[launcher.picked], folder) {
+        Ok(t) => {
+            terms[view.desk] = Some(t);
+            view.last_program = launcher.picked;
+            view.typing = true;
+        }
+        Err(e) => view.notice = Some(format!("{e:#}")),
+    }
 }
 
 /// `$XDG_STATE_HOME/swarm`, default `~/.local/state/swarm`.
@@ -109,10 +119,12 @@ fn recording(state: &Path, root: &Path) -> Result<replay::Timeline> {
     let shown = root.to_string_lossy();
     let mut folders = replay::folders(&text, &shown);
     folders.insert(root.to_path_buf());
-    let boards = folders
-        .iter()
-        .map(|f| board::path_for(state, f))
-        .collect::<Result<Vec<_>>>()?;
+    let mut boards = Vec::new();
+    for folder in &folders {
+        boards.extend(board::paths_for(state, folder)?);
+    }
+    boards.sort();
+    boards.dedup();
     Ok(replay::load(&text, &shown, &board::read_all(&boards)))
 }
 
@@ -127,6 +139,7 @@ async fn main() -> Result<()> {
     let is_demo = args.next_if(|a| a == "--demo").is_some();
     let is_replay = args.next_if(|a| a == "--replay").is_some();
     let folder: Option<PathBuf> = args.next().map(Into::into);
+    let named = folder.is_some();
     // Plain `swarm` shows every agent on this machine; a board always belongs to a folder.
     let everywhere = folder.is_none() && !serve_board;
     let root = match folder {
@@ -137,16 +150,17 @@ async fn main() -> Result<()> {
     let root = root
         .canonicalize()
         .with_context(|| format!("no such folder: {}", root.display()))?;
-    // Where swarm starts Claude: the folder it shows, or the one it was run from.
+    // Where swarm starts agents: the folder it shows, or the one it was run from.
     let workplace = if everywhere {
         std::env::current_dir()?
     } else {
         root.clone()
     };
     let state = state_dir()?;
-    let board_path = board::path_for(&state, &root)?;
     if serve_board {
-        return mcp::serve(&board_path);
+        // A folder given by name is taken at its word.
+        let folder = if named { &root } else { board::home(&root) };
+        return mcp::serve(&board::path_for(&state, folder)?);
     }
     let log = record::Log::open(&state, &root)?;
     let mode = match (is_demo, is_replay) {
@@ -221,9 +235,10 @@ async fn main() -> Result<()> {
             terms.resize_with(term::WORKERS, || None);
         }
         let mut turn = 0;
+        let mut seen = std::collections::HashSet::new();
         let mut drawn = Instant::now();
         // The folder's own board, and those of the folders agents turn up in.
-        let mut boards = vec![board_path];
+        let mut boards = board::paths_for(&state, &root)?;
         loop {
             tokio::select! {
                 got = rx.recv() => {
@@ -246,8 +261,20 @@ async fn main() -> Result<()> {
                         }
                         Event::Mouse(m) => {
                             let Some(screen) = &terminal else { continue };
-                            let areas = ui::layout(screen.size()?.into(), &view, 0, &terms);
                             let at = Position::new(m.column, m.row);
+                            if let Some(launcher) = &mut view.launcher {
+                                if m.kind == MouseEventKind::Down(MouseButton::Left) {
+                                    match ui::program_at(screen.size()?.into(), launcher, at) {
+                                        Some(i) => {
+                                            launcher.picked = i;
+                                            start(&mut view, &mut terms, &workplace);
+                                        }
+                                        None => view.launcher = None,
+                                    }
+                                }
+                                continue;
+                            }
+                            let areas = ui::layout(screen.size()?.into(), &view, 0, &terms);
                             let pane = areas.terminal.filter(|a| a.contains(at));
                             match m.kind {
                                 MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
@@ -271,7 +298,7 @@ async fn main() -> Result<()> {
                             }
                             view.typing = false;
                             if pane.is_some() {
-                                work(&mut view, &mut terms, &workplace);
+                                work(&mut view, &terms);
                                 continue;
                             }
                             if areas.nav.contains(at) {
@@ -285,14 +312,14 @@ async fn main() -> Result<()> {
                                 match office.hit(areas.office, &live, view.picked, at) {
                                     Some(office::Hit::Desk(i)) => {
                                         view.desk = i;
-                                        work(&mut view, &mut terms, &workplace);
+                                        work(&mut view, &terms);
                                     }
                                     Some(office::Hit::Person(id)) => {
                                         let agents = live.agents();
                                         view.picked = agents.iter().position(|a| a.agent_id == id).unwrap_or(0);
                                         if let Some(i) = term::owner(&live, id, &term::sessions(&terms)) {
                                             view.desk = i;
-                                            work(&mut view, &mut terms, &workplace);
+                                            work(&mut view, &terms);
                                         } else {
                                             // Where the inspector has no room it opens on top.
                                             view.inspect = areas.inspector.is_none();
@@ -305,6 +332,16 @@ async fn main() -> Result<()> {
                         }
                         _ => continue,
                     };
+                    if let Some(launcher) = &mut view.launcher {
+                        let n = launcher.programs.len();
+                        match key.code {
+                            KeyCode::Up => launcher.picked = (launcher.picked + n - 1) % n,
+                            KeyCode::Down => launcher.picked = (launcher.picked + 1) % n,
+                            KeyCode::Enter => start(&mut view, &mut terms, &workplace),
+                            _ => view.launcher = None,
+                        }
+                        continue;
+                    }
                     if view.typing && let Some(t) = &mut terms[view.desk] {
                         if term::leaves(&key) {
                             view.typing = false;
@@ -335,12 +372,12 @@ async fn main() -> Result<()> {
                     let tab = view.tab;
                     match key.code {
                         KeyCode::Char('w') if mode == Mode::Live => {
-                            work(&mut view, &mut terms, &workplace);
+                            work(&mut view, &terms);
                         }
                         KeyCode::Char('z') if mode == Mode::Live => {
                             view.zoom = !view.zoom;
                             if view.zoom && terms[view.desk].is_some() {
-                                work(&mut view, &mut terms, &workplace);
+                                work(&mut view, &terms);
                             }
                         }
                         KeyCode::Left if mode == Mode::Live && tab == Tab::Office => {
@@ -428,11 +465,13 @@ async fn main() -> Result<()> {
             let Some(screen) = &mut terminal else { continue };
             if mode == Mode::Live {
                 for a in live.scene.agents.values() {
-                    let board = board::path_for(&state, &a.cwd)?;
-                    if !boards.contains(&board) {
-                        boards.push(board);
+                    for board in board::paths_for(&state, &a.cwd)? {
+                        if !boards.contains(&board) {
+                            boards.push(board);
+                        }
                     }
                 }
+                term::link(&mut terms, &live, &mut seen);
                 let board = board::read_all(&boards);
                 if board != live.board {
                     live.board = board;
@@ -466,6 +505,8 @@ async fn main() -> Result<()> {
             }
             // A replay's people are not the ones at these desks.
             office.workers = if playback.is_none() { term::sessions(&terms) } else { Vec::new() };
+            let name = |t: &Option<Term>| t.as_ref().map_or(String::new(), |t| t.name.clone());
+            office.names = terms.iter().map(name).collect();
             office.desk = view.desk;
             if matches!(view.tab, Tab::Office | Tab::Replay) && !areas.office.is_empty() {
                 office.render(shown, areas.office, now, view.picked);

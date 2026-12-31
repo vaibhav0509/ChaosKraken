@@ -11,7 +11,7 @@ use pixtuoid_core::state::{ActivityState, AgentSlot, ToolKind};
 use pixtuoid_scene::theme::{ALL_THEMES, theme_by_name};
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
-use ratatui::style::{Modifier, Style};
+use ratatui::style::{Color, Modifier, Style};
 
 use crate::art::{self, Canvas, Look, Pose, Px, WOOD, WOOD_DARK, WOOD_LIT, hex, mix, noise, px};
 use crate::model::Model;
@@ -315,6 +315,8 @@ pub struct Office {
     /// The sessions swarm runs itself, one for each of the first desks. Empty when it
     /// cannot run any (demo, replay).
     pub workers: Vec<Option<String>>,
+    /// What runs at those desks.
+    pub names: Vec<String>,
     /// Which of those desks is chosen.
     pub desk: usize,
     plan: Option<Plan>,
@@ -350,6 +352,7 @@ impl Office {
             news: HashMap::new(),
             still: false,
             workers: Vec::new(),
+            names: Vec::new(),
             desk: 0,
             plan: None,
             built_for: (0, 0, 0),
@@ -832,7 +835,14 @@ impl Office {
     }
 
     /// Numbers on the desks swarm runs, and an invitation at the free ones.
-    fn paint_desks(&self, area: Rect, buf: &mut Buffer, p: Palette, labels: &[Label]) {
+    fn paint_desks(
+        &self,
+        area: Rect,
+        buf: &mut Buffer,
+        p: Palette,
+        model: &Model,
+        labels: &[Label],
+    ) {
         let Some(plan) = self.plan.as_ref() else {
             return;
         };
@@ -859,14 +869,21 @@ impl Office {
                 (y + 1) / 2,
                 Style::new().fg(ink),
             );
-            if session.is_none() {
-                let text = if w > 20 {
-                    " + Start Claude "
-                } else {
-                    " + Start "
-                };
-                let middle = x + (w - text.len() as i32) / 2;
-                sign(text, middle, (y + DESK_FEET + 5) / 2, Style::new().fg(ink));
+            let mut below = |text: &str, row: i32, color: Color| {
+                let text = crate::ui::fit(text, w.max(0) as usize);
+                let middle = x + (w - text.chars().count() as i32) / 2;
+                let at = (y + DESK_FEET + 5) / 2 + row;
+                sign(&text, middle, at, Style::new().fg(color));
+            };
+            match session {
+                None if w > 20 => below(" + Start agent ", 0, ink),
+                None => below(" + Start ", 0, ink),
+                Some(s) if !crate::term::observed(model, s) => {
+                    let name = self.names.get(i).map_or("", String::as_str);
+                    below(&format!(" {name} "), 0, ink);
+                    below(" no activity data ", 1, p.muted);
+                }
+                Some(_) => {}
             }
         }
     }
@@ -875,7 +892,7 @@ impl Office {
         let p = self.palette();
         let labels = self.labels(area, model, picked);
         self.paint_zones(room(area), buf, p, &labels);
-        self.paint_desks(room(area), buf, p, &labels);
+        self.paint_desks(room(area), buf, p, model, &labels);
         let selected = model.agents().get(picked).map(|a| a.agent_id);
         for label in labels {
             let Some(a) = model.scene.agents.get(&label.id) else {

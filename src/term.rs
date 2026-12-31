@@ -3,6 +3,7 @@
 //! What it shows and what is typed into it stays in memory: nothing here reaches the
 //! event log. Its output is parsed, never passed on to the terminal swarm runs in.
 
+use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
 use std::path::Path;
 use std::task::Poll;
@@ -19,6 +20,7 @@ use tokio::sync::mpsc;
 use tui_term::vt100::{Callbacks, MouseProtocolEncoding, MouseProtocolMode, Parser, Screen};
 use tui_term::widget::{Cursor, PseudoTerminal};
 
+use crate::agents::Program;
 use crate::model::Model;
 use crate::theme::Palette;
 
@@ -65,8 +67,13 @@ impl Callbacks for Replies {
 pub struct Term {
     /// The folder it works in, for the title.
     pub folder: String,
-    /// The id Claude was given, and reports in its hooks.
+    /// The program's name, for the title.
+    pub name: String,
+    /// The id its hooks report. For a program that takes none, one that matches nobody
+    /// until `link` finds the real one.
     pub session: String,
+    /// The id was ours to give, so it is not to be replaced.
+    given: bool,
     /// Set once the program is gone.
     pub exited: Option<u32>,
     parser: Parser<Replies>,
@@ -77,12 +84,19 @@ pub struct Term {
 }
 
 impl Term {
-    pub fn claude(cwd: &Path) -> Result<Self> {
-        let mut cmd = CommandBuilder::new("claude");
+    pub fn launch(program: &Program, cwd: &Path) -> Result<Self> {
+        let mut cmd = CommandBuilder::new(&program.command);
+        cmd.args(&program.args);
         let session = uuid()?;
-        cmd.args(["--session-id", &session]);
-        Self::start(cmd, cwd, session)
-            .context("Could not start Claude Code. Is `claude` installed?")
+        if program.takes_id {
+            cmd.args(["--session-id", &session]);
+        }
+        let Program { name, command, .. } = program;
+        let mut term = Self::start(cmd, cwd, session)
+            .with_context(|| format!("Could not start {name}. Is `{command}` installed?"))?;
+        term.name.clone_from(name);
+        term.given = program.takes_id;
+        Ok(term)
     }
 
     pub fn start(mut cmd: CommandBuilder, cwd: &Path, session: String) -> Result<Self> {
@@ -123,7 +137,9 @@ impl Term {
                 .unwrap_or(cwd.as_os_str())
                 .to_string_lossy()
                 .into_owned(),
+            name: String::new(),
             session,
+            given: true,
             exited: None,
             parser: Parser::new_with_callbacks(rows, cols, HISTORY, Replies::default()),
             output,
@@ -278,6 +294,65 @@ pub async fn output(terms: &mut [Option<Term>], turn: &mut usize) -> (usize, Vec
 pub fn sessions(terms: &[Option<Term>]) -> Vec<Option<String>> {
     let id = |t: &Option<Term>| t.as_ref().map(|t| t.session.clone());
     terms.iter().map(id).collect()
+}
+
+/// Finds the session of a program that could not be given an id: the one whose process,
+/// as its hooks report it, was started by the program at that desk. `seen` holds the
+/// agents already looked at.
+pub fn link(terms: &mut [Option<Term>], model: &Model, seen: &mut HashSet<AgentId>) {
+    if !terms.iter().flatten().any(|t| !t.given && t.running()) {
+        return;
+    }
+    let agents = || model.scene.agents.values();
+    let new: Vec<_> = agents()
+        .filter(|a| a.parent_id.is_none() && !seen.contains(&a.agent_id))
+        .filter_map(|a| Some((a, a.pid?.pid)))
+        .collect();
+    if new.is_empty() {
+        return;
+    }
+    let parents = parents();
+    for (a, pid) in new {
+        seen.insert(a.agent_id);
+        let at_desk = terms.iter_mut().flatten().find(|t| {
+            let root = t.child.process_id().map(|p| p as i32);
+            !t.given && t.running() && root.is_some_and(|root| under(&parents, pid, root))
+        });
+        let Some(t) = at_desk else { continue };
+        // An agent that this one started is not the one at the desk.
+        let taken =
+            agents().any(|b| *b.session_id == *t.session && b.pid.map(|p| p.pid) != Some(pid));
+        if !taken {
+            t.session = a.session_id.to_string();
+        }
+    }
+}
+
+/// Every process and the one that started it. Empty if `ps` fails: nobody is linked then.
+fn parents() -> HashMap<i32, i32> {
+    let out = std::process::Command::new("ps")
+        .args(["-axo", "pid=,ppid="])
+        .output();
+    let out = out.map(|o| o.stdout).unwrap_or_default();
+    String::from_utf8_lossy(&out)
+        .lines()
+        .filter_map(|l| {
+            let mut ids = l.split_whitespace().map(str::parse);
+            Some((ids.next()?.ok()?, ids.next()?.ok()?))
+        })
+        .collect()
+}
+
+fn under(parents: &HashMap<i32, i32>, pid: i32, root: i32) -> bool {
+    std::iter::successors(Some(pid), |p| parents.get(p).copied())
+        .take(64)
+        .any(|p| p == root)
+}
+
+/// Whether anyone in the office is this session.
+pub fn observed(model: &Model, session: &str) -> bool {
+    let mut agents = model.scene.agents.values();
+    agents.any(|a| &*a.session_id == session)
 }
 
 /// Whose terminal an agent lives in: its own session's or, for a subagent, its parent's.

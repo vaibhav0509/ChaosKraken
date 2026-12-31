@@ -24,17 +24,17 @@
 
 When several coding agents run at once, it is hard to see who is working, who is waiting for you, and who picked up what. Swarm puts them in one office:
 
-- **Work with them.** Click a free desk to start Claude Code in a real terminal beside the office. Run up to four and switch between them; the others keep going.
+- **Work with them.** Click a free desk to start Claude Code, or another terminal agent, in a real terminal beside the office. Run up to four and switch between them; the others keep going.
 - **See who needs you.** People type when a tool runs and raise a flag when they need approval.
 - **Watch the rest.** Agents you started in other terminals show up too, once [connected](#quick-start).
 
-Swarm does not answer for you: it never approves a tool, sends a prompt or changes Claude's settings. Nothing in the office is invented either: each state comes from a hook event or a board action.
+Swarm does not answer for you: it never approves a tool, types a prompt or changes an agent's settings. Agents that you connect to the [shared board](#collaboration) are told how to use it. Nothing in the office is invented either: each state comes from a hook event or a board action.
 
 ## Demo
 
 ![Swarm demo: agents claim tasks in the office, then the Hive, Board, Mission Control and Replay views](docs/assets/swarm-demo.gif)
 
-Part of the built-in demo, at normal speed. It shows the views with a simulated team, says so on screen, and needs no agents, keys or network. Desks you can start Claude at are in live mode only.
+Part of the built-in demo, at normal speed. It shows the views with a simulated team, says so on screen, and needs no agents, keys or network. Desks you can start an agent at are in live mode only.
 
 ```sh
 cargo run --release -- --demo
@@ -50,7 +50,7 @@ Each session gets its own look and colour, separate from its provider, and keeps
 
 ### Terminals
 
-Four numbered desks each run their own Claude Code session, in the folder Swarm shows (or the one you ran it from). It is the normal program with your own login and settings, including its permission prompts. The header tells you which worker needs you, `z` gives a terminal the whole screen, and Swarm asks before a quit that would end sessions.
+Four numbered desks each run their own agent, in the folder Swarm shows (or the one you ran it from). A free desk asks which: Claude Code, Codex CLI or [one of your own](#other-agents-at-a-desk). It is the normal program with your own login and settings, including its permission prompts. The header tells you which worker needs you, `z` gives a terminal the whole screen, and Swarm asks before a quit that would end sessions.
 
 ### Mission Control
 
@@ -96,7 +96,7 @@ cd /path/to/your/project
 swarm .                              # this project; plain `swarm` shows every folder
 ```
 
-Then click a desk marked **+ Start Claude**, or press `w`. `Ctrl+]` brings you back to the office. Each session uses your Claude plan or API credit as usual, so four cost about as much as four anywhere else.
+Then click a free desk, or press `w`, and choose Claude Code. `Ctrl+]` brings you back to the office. Each session uses your Claude plan or API credit as usual, so four cost about as much as four anywhere else.
 
 Start sessions in other terminals **after** connecting: Claude Code reads hooks when a session starts.
 
@@ -109,7 +109,7 @@ Start sessions in other terminals **after** connecting: Claude Code reads hooks 
 | Mode | Command | What it shows |
 |---|---|---|
 | Demo | `swarm --demo` | A scripted, simulated team. Writes nothing |
-| Live | `swarm` or `swarm <folder>` | Four desks for Claude Code, and connected agents everywhere or under one folder |
+| Live | `swarm` or `swarm <folder>` | Four desks to run agents at, and connected agents everywhere or under one folder |
 | Replay | `swarm --replay [folder]` | What was recorded while Swarm was open |
 | Board | `swarm mcp [folder]` | No screen: the MCP server that agents talk to |
 
@@ -121,7 +121,7 @@ Without installing, use `cargo run --release -- <arguments>`, for example `cargo
 
 | Key | Action |
 |---|---|
-| Click a desk, or `←` `→` then `w` | Start Claude Code there, or go back to typing in it |
+| Click a desk, or `←` `→` then `w` | Choose an agent to start there, or go back to typing in it |
 | `z` | Terminal on the whole screen, or beside the office |
 | `1`–`5`, `Tab`, `Shift+Tab` | Office, Mission Control, Hive, Board, Replay; next; previous |
 | `↑` `↓`, `Enter`, `Esc` | Pick an agent, open details, close |
@@ -136,8 +136,8 @@ Without installing, use `cargo run --release -- <arguments>`, for example `cargo
 | Key | Action |
 |---|---|
 | **`Ctrl+]`**, or click the office | Back to the office |
-| Mouse wheel | Passed to Claude Code, which scrolls itself |
-| Everything else | Goes to Claude, `Esc` and `Ctrl+C` included |
+| Mouse wheel | Scrolls, or is passed to a program that scrolls itself, as Claude Code does |
+| Everything else | Goes to the agent, `Esc` and `Ctrl+C` included |
 
 **In the demo and Replay**
 
@@ -153,14 +153,27 @@ Without installing, use `cargo run --release -- <arguments>`, for example `cargo
 | Provider | Runs at a desk | Live monitoring | Session history | Collaboration |
 |---|---|---|---|---|
 | Claude Code | Yes | Yes, run with real sessions and subagents | Recorded while Swarm is open | Yes, tested through MCP |
-| Codex, Copilot CLI, Hermes, opencode, Grok, Antigravity, OpenClaw, Kimi and others Pixtuoid 0.24 decodes | No | Experimental: not verified in Swarm | Same, if live works | Any MCP client that can start a stdio server; not verified |
-| Other MCP clients | No | No | Board actions only | Shown as a "board only" card |
+| Codex CLI | In the launcher; not tested | Experimental: would show as a separate agent, not at its desk | Same, if live works | Any MCP client that can start a stdio server; not verified |
+| Copilot CLI, Hermes, opencode, Grok, Antigravity, OpenClaw, Kimi and others Pixtuoid 0.24 decodes | If you [add its command](#other-agents-at-a-desk); not verified | Experimental: not verified in Swarm | Same, if live works | Any MCP client that can start a stdio server; not verified |
+| Other MCP clients | If it runs in a terminal | No | Board actions only | Shown as a "board only" card |
 
 Run `pixtuoid sources` for the full provider list. Swarm uses hooks only, so a provider that Pixtuoid follows by reading transcripts will not appear. To add a provider, contribute a decoder to Pixtuoid; Swarm needs no change to show it.
 
+### Other agents at a desk
+
+List your own in `~/.config/swarm/agents.json` (or `$XDG_CONFIG_HOME/swarm/agents.json`). Any program that runs in a terminal will do:
+
+```json
+[{ "name": "My Agent", "command": "my-agent", "args": ["--fast"] }]
+```
+
+`command` is a name on your `PATH` or a full path. The file is read each time the launcher opens. Swarm never reads such a file from inside a project, so a cloned repository cannot choose what runs.
+
+An agent that sends no hook events still works: its desk says "no activity data".
+
 ## Collaboration
 
-Swarm includes a small MCP server that gives agents a shared board for one folder. From your project:
+Swarm includes a small MCP server that gives agents a shared board, one per Git repository. From your project:
 
 ```sh
 claude mcp add swarm -- swarm mcp
@@ -174,13 +187,14 @@ Any other MCP client can use the usual configuration:
 
 | Tool | What it does |
 |---|---|
-| `list_board` | Read all notices and tasks |
+| `list_board` | Read all notices and tasks, or only what changed `since` last time |
 | `publish_notice` | Tell the others something |
-| `add_task` | Put a task on the board |
-| `claim_task` | Take a task; fails if someone has it |
+| `add_task` | Put a task on the board, optionally `after` others |
+| `claim_task` | Take a task; fails if someone has it or it waits for another |
+| `release_task` | Give back a task you claimed |
 | `complete_task` | Finish a task you claimed |
 
-Then ask your agents to use it. For example, with two sessions open in the same project:
+When an agent connects, the server tells it to look at the board before changing files and to claim what it works on. That is advice to a model, not a guarantee, so asking for it yourself is surer. For example, with two sessions open in the same project:
 
 > **Session 1:** Split this release into tasks on the swarm board, signing as Lead.
 >
@@ -204,7 +218,7 @@ flowchart LR
   S -->|metadata only| L[(events.jsonl)]
   S --> M[Model]
   A -->|MCP tools| B[swarm mcp]
-  B --> F[(board per folder)]
+  B --> F[(board per repository)]
   F --> M
   L --> P[Replay player]
   F --> P
@@ -219,7 +233,7 @@ Terminals have no arrow to the log because there is none: what they show is draw
 
 ## Privacy
 
-Swarm runs locally, makes no network requests and sends no telemetry. The Claude Code you start with `w` is the normal program with your own settings: it talks to its provider and keeps its own history.
+Swarm runs locally, makes no network requests and sends no telemetry. An agent you start with `w` is the normal program with your own settings: it talks to its provider and keeps its own history.
 
 What that terminal shows and what you type in it stay in Swarm's memory and never reach the log.
 
@@ -237,8 +251,8 @@ Hook events and board names are not authenticated: any program running as you ca
 
 ## Limits
 
-- Up to four Claude Code sessions can run inside Swarm. Quitting Swarm ends them (it asks first). Sessions started elsewhere are only watched, and a subagent has no terminal of its own: clicking it opens its parent's.
-- Clicks inside a terminal only select it; they do not reach Claude Code.
+- Up to four agents can run inside Swarm. Quitting Swarm ends them (it asks first). Sessions started elsewhere are only watched, and a subagent has no terminal of its own: clicking it opens its parent's.
+- Clicks inside a terminal only select it; they do not reach the agent.
 - Swarm uses the mouse in live mode, so selecting text needs your terminal's modifier key, often `Shift` or `Option`.
 - There is no "error" state: the hooks used here do not report failed tool calls.
 - "Between calls" lasts up to 20 s (60 s for a subagent) before an agent counts as idle, because no event marks the end of a turn.

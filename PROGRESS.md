@@ -2,7 +2,53 @@
 
 **Updated:** 2026-12-31
 
-**Phase:** Swarm is now a place to work, not only to watch: four desks that each run a real Claude Code session. Committed and pushed to `main` (`fdd55e5`) in a public repository. No licence chosen yet.
+**Phase:** Swarm is now a place to work, not only to watch: four desks that each run a real Claude Code session. That is on `main` (`a60dd21`) in a public repository. The launcher and the board changes below are finished but **not committed or pushed**, on purpose: they stay on this Mac for now. No licence chosen yet.
+
+## Any agent at a desk (not committed)
+
+**Done**
+
+- A free desk opens a launcher: Claude Code, Codex CLI, or your own commands from `~/.config/swarm/agents.json` (`src/agents.rs`). Keys or a click. A file inside a project is never read, so a cloned repository cannot choose what runs.
+- An agent without hooks still works: its desk says "no activity data", its terminal "activity unavailable".
+- An agent that takes no session id is matched to its desk by process, if its hooks report one (`link` in `src/term.rs`). An agent it starts itself does not take its place.
+- One board per Git repository instead of per exact folder (`home` in `src/board.rs`). Boards made for a subfolder before are still shown. `swarm mcp <folder>` uses exactly that folder.
+
+**Checked**
+
+- 31 tests, format, clippy and the release build, on this Mac only. CI has not run on it.
+- The real program driven by script at 160×50, 120×40 and 80×24 with a custom terminal agent: launch, typing, back to the office, quit. At 160×50 a stand-in sending real hook events was clicked in the launcher and matched to its desk.
+
+**Not done**
+
+- Codex is untested (not installed here). Its hooks report no process Swarm can use, so it would show as a separate, outside agent.
+- A matched agent is named after its provider in the office, not after its name in the launcher.
+
+## Shared board (not committed)
+
+The audit found that the board works as storage (8 processes racing for 20 tasks: one winner each), but agents did not look at it: 0 of 3 real Claude Code sessions did with the tools alone.
+
+**Done**
+
+- Instructions sent when an agent connects (`INSTRUCTIONS` in `src/mcp.rs`).
+- `list_board` takes `since` and returns `now`, so an agent can read only what changed.
+- `add_task` takes `after`: the task cannot be claimed until those are done. The Board view shows "waits for #02".
+- `release_task` opens a claimed task again.
+- README, architecture and MCP guides and changelog describe this and the launcher.
+
+**Checked**
+
+- Three new tests, and the tool list against the instructions.
+- Reviewed on 2026-12-31. One bug found and fixed: with several boards shown at once, a task could show "waits for #01" because of a task 1 in another project (`read_all` in `src/board.rs`). Only the display was wrong, not claiming.
+- Three real Claude Code sessions (Sonnet, no user settings), each asked for work another agent had claimed: 3 of 3 read the board, changed nothing and said who had it. A small sample, one kind of request.
+
+**Not checked:** agents using `since`, `after` or `release_task` on their own; two vendors on one board; "waits for" in a real terminal (a test draws it at 120×40).
+
+**Known limits**
+
+- Names are not verified: one client can complete or release another's task by using its name.
+- An idle agent does not notice changes. A person has to prompt it.
+- A released task forgets the earlier claim, in replay too.
+- An older `swarm mcp` writing to the same board does not mark its changes, so `since` can miss them. Update the installed one.
 
 ## Interactive workspace
 
@@ -20,7 +66,7 @@ Goal: four desks you click to start or open a Claude session, its real terminal 
 
 **Checked**
 
-- 24 tests, format, clippy, release build, here and in CI on Linux and macOS (`fdd55e5`).
+- 24 tests at that point, format, clippy, release build, here and in CI on Linux and macOS (`fdd55e5`).
 - Scripted run with a stand-in `claude` at 120×40, 160×50 and 213×55: clicks, typing, switching, scrolling, an outside agent, exit and reuse of a desk, quitting while one session floods output. Done before the "stay at the desk" change, which has its own test.
 - Real Claude Code: one prompt and its reply; two sessions started, matched, seated and ended. It works through cmux's `claude` wrapper.
 
@@ -70,11 +116,10 @@ Also: Replay reads the rotated log.
 
 - Look and lag in a real terminal app.
 - Linux by hand: only CI has run there. Any provider other than Claude Code.
-- Two agents from different vendors on one board.
 
 ## Known limits
 
-- An agent started in a subfolder writes to a separate board.
+- On `main`, an agent started in a subfolder writes to a separate board. Fixed in the uncommitted work.
 - `↑`/`↓` can jump after sorting Mission Control. People move when the number of desks changes.
 - At 80×24 the Hive's cards clip their words. At 100×30 monitors partly cover the noticeboard.
 - Walkers can overlap briefly when squeezing past each other.
@@ -82,10 +127,12 @@ Also: Replay reads the rotated log.
 
 ## Next
 
-1. Use it for real: one small task, an approval prompt, scrolling back, clicking between desks.
-2. Choose a licence. Decide on the name: [research](docs/research/COMPETITORS.md) found several projects called "swarm".
-3. The repository is public, so `docs/research` and this file are too. Decide whether to keep them there.
-4. Upload `docs/assets/social-preview.png` in the repository settings.
-5. A demo GIF that shows the desks and terminals. The README has a new hero and one picture of them.
+1. Commit and push the launcher and the board changes when decided (reviewed; include the new `src/agents.rs`). CI on Linux runs after a push.
+2. Run `cargo install --path .`, so the installed `swarm` has the desks, the launcher and the new board tools.
+3. Use it for real: one small task, an approval prompt, scrolling back, clicking between desks.
+4. Choose a licence. Decide on the name: [research](docs/research/COMPETITORS.md) found several projects called "swarm".
+5. The repository is public, so `docs/research` and this file are too. Decide whether to keep them there.
+6. Upload `docs/assets/social-preview.png` in the repository settings.
+7. A demo GIF that shows the desks and terminals. The README has a new hero and one picture of them.
 
 **Installed on this Mac:** Rust, `pixtuoid` and `pixtuoid-hook` 0.24.0, connected to Claude Code (undo: `pixtuoid disconnect claude-code`). The installed `swarm` command is still the version before the desks: run `cargo install --path .` to update it.
