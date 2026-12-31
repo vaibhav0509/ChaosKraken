@@ -6,7 +6,7 @@ One executable, no daemon. Everything on screen is computed from events; no view
 
 | Layer | Files | Job |
 |---|---|---|
-| Input | `main.rs`, `pixtuoid-core` | Subscribe to the hook socket, decode provider events |
+| Input | `lib.rs`, `pixtuoid-core` | Subscribe to the hook socket, decode provider events |
 | Scope and log | `record.rs` | Drop sessions outside the folder; write metadata to `events.jsonl` |
 | Board | `board.rs`, `mcp.rs` | Shared tasks and notices, one locked file per repository, served over MCP |
 | Terminals | `term.rs`, `agents.rs` | The programs at the desks, and which ones the launcher offers |
@@ -50,7 +50,7 @@ The floor plan is computed from the terminal size. Characters find routes around
 
 `term.rs` runs up to four programs, each in its own pseudo-terminal. A thread per session reads its output into a bounded queue, so hidden sessions keep running and a flood waits instead of filling memory. The output is parsed into a screen in memory and drawn from there: escape sequences never reach your terminal, and clipboard or title requests are ignored.
 
-For Claude Code, SwarmHQ picks the session id and passes it as `--session-id`. Its hooks report the same id, which ties a character to a desk. Other programs are given no id: they are matched if their hooks report a process that was started by the one at the desk. Without that, the desk shows "no activity data". Terminal content has no path to the event log.
+For Claude Code, ChaosKraken picks the session id and passes it as `--session-id`. Its hooks report the same id, which ties a character to a desk. Other programs are given no id: they are matched if their hooks report a process that was started by the one at the desk. Without that, the desk shows "no activity data". Terminal content has no path to the event log.
 
 The launcher offers two built-in programs and those in the user's own `~/.config/swarm/agents.json`. Nothing inside a project is read for this.
 

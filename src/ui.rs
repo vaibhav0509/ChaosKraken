@@ -411,8 +411,8 @@ fn header(f: &mut Frame, area: Rect, view: &View, p: Palette) {
     f.render_widget(Block::new().style(Style::new().bg(p.deep)), area);
     f.render_widget(
         Line::from(vec![
-            Span::styled(" ◆ SWARM", Style::new().fg(p.text).add_modifier(bold)),
-            Span::styled("HQ", Style::new().fg(p.accent).add_modifier(bold)),
+            Span::styled(" ◆ CHAOS", Style::new().fg(p.text).add_modifier(bold)),
+            Span::styled("KRAKEN", Style::new().fg(p.accent).add_modifier(bold)),
             Span::styled("  ╱  ", Style::new().fg(p.border)),
             Span::styled(clean(view.title), Style::new().fg(p.secondary)),
         ]),
@@ -915,7 +915,7 @@ pub fn draw(f: &mut Frame, view: &View, office: &Office) {
     if screen.width < MIN.0 || screen.height < MIN.1 {
         // Still useful: who is doing what, as text.
         let mut lines = vec![Line::styled(
-            format!("SwarmHQ needs {}×{}", MIN.0, MIN.1),
+            format!("ChaosKraken needs {}×{}", MIN.0, MIN.1),
             Style::new().fg(p.error),
         )];
         lines.extend(view.model.agents().iter().map(|a| {
@@ -1022,9 +1022,9 @@ pub fn draw(f: &mut Frame, view: &View, office: &Office) {
         let n = view.terms.iter().flatten().filter(|t| t.running()).count();
         let what = if n == 1 { "session is" } else { "sessions are" };
         Some((
-            " QUIT SWARMHQ ",
+            " QUIT CHAOSKRAKEN ",
             format!(
-                "{n} {what} still running here. Quitting ends what SwarmHQ started; agents started elsewhere are not touched.\n\ny  end and quit      any other key  stay"
+                "{n} {what} still running here. Quitting ends what ChaosKraken started; agents started elsewhere are not touched.\n\ny  end and quit      any other key  stay"
             ),
         ))
     } else {

@@ -2,7 +2,7 @@
 
 Thanks for helping. For anything larger than a fix, open an issue first.
 
-**Note:** the project is under the [MIT licence](LICENSE). What you contribute is under it too.
+**Note:** the project has no licence yet. Until one is chosen, please check in an issue before sending substantial code.
 
 ## Before a pull request
 
@@ -15,7 +15,7 @@ cargo run --release -- --demo
 
 Look at a visual change at 100×30, 120×40 and 160×50.
 
-## Rules that keep SwarmHQ trustworthy
+## Rules that keep ChaosKraken trustworthy
 
 - **Show only what was observed.** No guessed states, and no animation without an event behind it.
 - **Metadata only.** Never record or show prompts, commands, arguments, file contents or reasoning.

@@ -1,4 +1,4 @@
-//! SwarmHQ's own pixel art: a small canvas, the characters and the furniture.
+//! ChaosKraken's own pixel art: a small canvas, the characters and the furniture.
 //! One art pixel is always one half terminal cell, so nothing is ever stretched.
 
 use ratatui::buffer::Buffer;
@@ -128,20 +128,37 @@ impl Canvas {
         }
     }
 
-    /// The name on the wall, 32 wide: W and M need five columns to be told from H. The HQ
-    /// has its own colour.
-    pub fn wordmark(&mut self, x: i32, y: i32, name: Px, hq: Px) {
-        const ROWS: [&str; 5] = [
-            ".## #...# .#. ##. #...# #.# .##.",
-            "#.. #...# #.# #.# ##.## #.# #..#",
-            ".#. #.#.# ### ##. #.#.# ### #..#",
-            "..# ##.## #.# #.# #...# #.# #.#.",
-            "##. #...# #.# #.# #...# #.# .#.#",
+    /// The kraken on the wall, 9 wide and 7 high.
+    pub fn kraken(&mut self, x: i32, y: i32, body: Px, eyes: Px) {
+        const ROWS: [&str; 7] = [
+            "..#####..",
+            ".#######.",
+            ".##o#o##.",
+            "..#####..",
+            "##.#.#.##",
+            "#..#.#..#",
+            ".##...##.",
         ];
-        for (dy, row) in (0..).zip(ROWS) {
+        self.stamp(x, y, &ROWS, |_, dot| if dot == b'o' { eyes } else { body });
+    }
+
+    /// The name on the wall, 46 wide. Its second half has its own colour.
+    pub fn wordmark(&mut self, x: i32, y: i32, chaos: Px, kraken: Px) {
+        const ROWS: [&str; 5] = [
+            ".## #.# .#. ### .## #..# ##. .#. #..# ### #..#",
+            "#.. #.# #.# #.# #.. #.#. #.# #.# #.#. #.. ##.#",
+            "#.. ### ### #.# .#. ##.. ##. ### ##.. ##. #.##",
+            "#.. #.# #.# #.# ..# #.#. #.# #.# #.#. #.. #..#",
+            ".## #.# #.# ### ##. #..# #.# #.# #..# ### #..#",
+        ];
+        self.stamp(x, y, &ROWS, |dx, _| if dx < 20 { chaos } else { kraken });
+    }
+
+    fn stamp(&mut self, x: i32, y: i32, rows: &[&str], ink: impl Fn(i32, u8) -> Px) {
+        for (dy, row) in (0..).zip(rows) {
             for (dx, dot) in (0..).zip(row.bytes()) {
-                if dot == b'#' {
-                    self.put(x + dx, y + dy, if dx < 24 { name } else { hq });
+                if dot != b'.' && dot != b' ' {
+                    self.put(x + dx, y + dy, ink(dx, dot));
                 }
             }
         }

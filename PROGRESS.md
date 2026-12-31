@@ -2,9 +2,9 @@
 
 **Updated:** 2026-12-31
 
-**Name:** SwarmHQ since 2026-12-31. The command stays `swarm`, and so do the data folder, `agents.json` and the MCP server's name, so nothing already set up breaks. The repository is to be renamed `swarmhq`.
+**Name:** ChaosKraken, tagline "Orchestrate chaos.", since 2026-12-31 (SwarmHQ for a few hours before, Swarm until then). The command is `swarm`, `kraken` or `chaoskraken`, all the same program (`src/bin`). The data folder, `agents.json` and the MCP server's name keep `swarm`, so nothing already set up breaks. The repository is to be renamed `chaoskraken`.
 
-**Phase:** SwarmHQ is now a place to work, not only to watch: four desks that each run a real Claude Code session. That, the launcher and the board changes are on `main` (`f7be9db`) in a public repository. The rename and the new pictures are **not committed** yet. The licence is decided last.
+**Phase:** ChaosKraken is now a place to work, not only to watch: four desks that each run a real Claude Code session. That, the launcher and the board changes are on `main` (`f7be9db`) in a public repository. The SwarmHQ version of the rename is committed (`fd94e61`); the change to ChaosKraken is **not committed** yet. The licence is decided last.
 
 ## Any agent at a desk
 
@@ -22,7 +22,7 @@
 
 **Not done**
 
-- Codex is untested (not installed here). Its hooks report no process SwarmHQ can use, so it would show as a separate, outside agent.
+- Codex is untested (not installed here). Its hooks report no process ChaosKraken can use, so it would show as a separate, outside agent.
 - A matched agent is named after its provider in the office, not after its name in the launcher.
 
 ## Shared board
@@ -62,8 +62,8 @@ Goal: four desks you click to start or open a Claude session, its real terminal 
 - Numbered desks: click, or `←` `→` then `w`. `Ctrl+]` or a click on the office gives the keyboard back.
 - `z` for full screen; below 140 columns a terminal takes the whole window while you type.
 - Each session is matched to its desk by exact session id. Clicking a subagent opens its parent's terminal.
-- Workers started in SwarmHQ stay at their desks when idle. Agents from outside still go to the lounge.
-- "Worker N needs you" and the number of running workers in the header. SwarmHQ asks before a quit that would end sessions.
+- Workers started in ChaosKraken stay at their desks when idle. Agents from outside still go to the lounge.
+- "Worker N needs you" and the number of running workers in the header. ChaosKraken asks before a quit that would end sessions.
 - What a terminal shows or is typed into it never reaches the log.
 
 **Checked**
@@ -72,7 +72,7 @@ Goal: four desks you click to start or open a Claude session, its real terminal 
 - Scripted run with a stand-in `claude` at 120×40, 160×50 and 213×55: clicks, typing, switching, scrolling, an outside agent, exit and reuse of a desk, quitting while one session floods output. Done before the "stay at the desk" change, which has its own test.
 - Real Claude Code: one prompt and its reply; two sessions started, matched, seated and ended. It works through cmux's `claude` wrapper.
 
-**Bug fixed:** closing a session that was printing without pause froze SwarmHQ (macOS waits for the output to be read).
+**Bug fixed:** closing a session that was printing without pause froze ChaosKraken (macOS waits for the output to be read).
 
 **Not checked**
 
@@ -81,9 +81,9 @@ Goal: four desks you click to start or open a Claude session, its real terminal 
 
 **Known limits**
 
-- Claude Code takes the mouse wheel itself, so SwarmHQ passes the wheel on. Clicks are not passed on.
+- Claude Code takes the mouse wheel itself, so ChaosKraken passes the wheel on. Clicks are not passed on.
 - Selecting text needs the terminal's modifier key.
-- While a session prints without pause, SwarmHQ uses about 90% of one core.
+- While a session prints without pause, ChaosKraken uses about 90% of one core.
 - Mission Control does not list free desks.
 
 **Later:** simulated terminal in the demo, clicks inside Claude, a video, Codex at a desk.
@@ -130,15 +130,15 @@ Also: Replay reads the rotated log.
 
 - New name in the app (header, wall sign, quit question), README, guides, templates, hero, banner and social preview. Files in `docs/assets` keep their `swarm-` names.
 - All pictures retaken from the real program. New `swarm-desks.gif`: 30 s, three desks and an approval, with a labelled stand-in for Claude Code.
-- Name check: free on crates.io and Homebrew. Taken: npm `swarmhq` (a Docker Swarm tool), the GitHub organisation `swarmhq`, and the .com, .dev and .ai domains. Trademarks not checked.
+- Name check: `chaoskraken` is free on crates.io, npm and Homebrew; no name servers for .com, .dev and .ai. The GitHub account `chaoskraken` is taken. `autotraderuk/chaos-kraken` is a failure-testing tool. Trademarks not checked.
 
 ## Next
 
 1. Use it for real: one small task, an approval prompt, scrolling back, clicking between desks.
 2. `docs/research` is no longer in the repository (still in its history); it stays on this Mac only. This file is still public: decide whether to keep it there.
-3. Rename the repository to `swarmhq` in its GitHub settings, then change its address in `README.md` (badge, clone, folder).
+3. Rename the repository to `chaoskraken` in its GitHub settings, then change its address in `README.md` (badge, clone, folder).
 4. Upload `docs/assets/social-preview.png` in the repository settings and set the description.
-5. Licence, last: MIT is prepared (`LICENSE`, `Cargo.toml`, README, contributing guide); confirm it and the copyright name.
-6. Commit and push the rest, including the new `swarm-desks.gif` and `LICENSE`. CI on Linux runs after a push.
+5. Licence, last: MIT. The `LICENSE` file waits on this Mac, hidden from Git by `.git/info/exclude`. Then: confirm the copyright name, `git add -f LICENSE`, `license = "MIT"` in `Cargo.toml`, one line in README and the contributing guide.
+6. Commit and push the rest. CI on Linux runs after a push.
 
 **Installed on this Mac:** Rust, `pixtuoid` and `pixtuoid-hook` 0.24.0, connected to Claude Code (undo: `pixtuoid disconnect claude-code`). The installed `swarm` has the desks, the launcher and the new board tools (2026-12-31); run `cargo install --path .` again after a change.

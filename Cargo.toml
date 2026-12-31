@@ -2,9 +2,9 @@
 name = "swarm"
 version = "0.1.0"
 edition = "2024"
-license = "MIT"
 description = "A terminal-native, provider-agnostic workspace where AI coding agents work, communicate and collaborate"
 publish = false
+default-run = "swarm"
 
 [dependencies]
 pixtuoid-core = "=0.24.0"

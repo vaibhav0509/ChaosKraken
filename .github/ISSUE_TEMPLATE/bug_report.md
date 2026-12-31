@@ -8,6 +8,6 @@ labels: bug
 
 **Steps to reproduce** (does it also happen with `swarm --demo`?)
 
-**Environment:** OS, terminal app and size (`tput cols; tput lines`), agent and version, SwarmHQ commit
+**Environment:** OS, terminal app and size (`tput cols; tput lines`), agent and version, ChaosKraken commit
 
 **Screenshot:** please hide private folder names and task text. Do not attach `events.jsonl` without checking it: it contains folder paths and session ids.

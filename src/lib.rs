@@ -1,4 +1,4 @@
-//! SwarmHQ, run as `swarm`: a live view and event log of the coding agents on this machine, or under one folder.
+//! ChaosKraken, run as `swarm`, `kraken` or `chaoskraken`: a live view and event log of the coding agents on this machine, or under one folder.
 //!
 //! Hooks are not authenticated: any process of this user can write to the socket.
 
@@ -133,7 +133,7 @@ fn demo_player() -> Player {
 }
 
 #[tokio::main(flavor = "current_thread")]
-async fn main() -> Result<()> {
+pub async fn run() -> Result<()> {
     let mut args = std::env::args_os().skip(1).peekable();
     let serve_board = args.next_if(|a| a == "mcp").is_some();
     let is_demo = args.next_if(|a| a == "--demo").is_some();

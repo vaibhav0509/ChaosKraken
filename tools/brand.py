@@ -11,38 +11,27 @@ import os, random, sys
 from PIL import Image, ImageDraw, ImageFont
 
 OUT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "docs/assets")
-FONT = os.environ.get("SWARM_FONT", "/System/Library/Fonts/Menlo.ttc")
-LAVENDER, CYAN, PALE, NIGHT = "#bb9af7", "#7dcfff", "#eee8fd", "#16161e"
-NAME = [
-    ".## #...# .#. ##. #...# q.q .qq.",
-    "#.. #...# #.# #.# ##.## q.q q..q",
-    ".#. #.#.# ### ##. #.#.# qqq q..q",
-    "..# ##.## #.# #.# #...# q.q q.q.",
-    "##. #...# #.# #.# #...# q.q .q.q",
-]
-HEX = [
-    "......pp......",
-    "....pppppp....",
-    "..pppp..pppp..",
-    ".ppp......ppp.",
-    ".pp...cc...pp.",
-    ".pp..cccc..pp.",
-    ".pp.cccccc.pp.",
-    ".pp.cccccc.pp.",
-    ".pp..cccc..pp.",
-    ".pp...cc...pp.",
-    ".ppp......ppp.",
-    "..pppp..pppp..",
-    "....pppppp....",
-    "......pp......",
+NAME_FONT = "/System/Library/Fonts/LucidaGrande.ttc"
+VIOLET, PALE, NIGHT = "#9966f8", "#f1effa", "#16161e"
+# The kraken as strokes, in a box of 1044 by 956.
+BODY, EYES = 58, 46
+KRAKEN = [
+    (BODY, [(210, 583), (210, 524), (56, 524), (56, 675), (300, 675), (354, 621), (354, 446), (252, 354), (252, 151), (340, 57),
+            (704, 57), (792, 151), (792, 354), (690, 446), (690, 621), (744, 675), (988, 675), (988, 524), (834, 524), (834, 583)]),
+    (BODY, [(457, 646), (457, 854), (408, 900), (224, 900), (224, 785), (322, 785)]),
+    (BODY, [(587, 646), (587, 854), (636, 900), (820, 900), (820, 785), (722, 785)]),
+    (EYES, [(402, 363), (460, 417)]),
+    (EYES, [(642, 363), (584, 417)]),
 ]
 
 
-def stamp(d, rows, x, y, s, ink):
-    for j, row in enumerate(rows):
-        for i, c in enumerate(row):
-            if c in ink:
-                d.rectangle((x + i * s, y + j * s, x + i * s + s - 1, y + j * s + s - 1), fill=ink[c])
+def kraken(size):
+    """Drawn large and shrunk, for smooth edges."""
+    img = Image.new("RGBA", (1044, 956))
+    d = ImageDraw.Draw(img)
+    for width, points in KRAKEN:
+        d.line(points, VIOLET, width, joint="curve")
+    return img.resize((size * 1044 // 956, size), Image.LANCZOS)
 
 
 def poster(frame, height, name, words, file):
@@ -66,28 +55,32 @@ def poster(frame, height, name, words, file):
                     d.rectangle((wx, wy, wx + 4, wy + 4), fill=rnd.choice(["#e0af68", "#7aa2f7"]))
         x += w
     img.paste(desks, (0, sky))
-    mark = name * 5 // len(HEX) + 1
-    wide = len(HEX[0]) * mark + 2 * name + len(NAME[0]) * name
-    left, top = (1280 - wide) // 2, (sky - 5 * name - words * 2) // 2
-    stamp(d, HEX, left, top + (5 * name - len(HEX) * mark) // 2, mark, {"p": LAVENDER, "c": CYAN})
-    stamp(d, NAME, left + len(HEX[0]) * mark + 2 * name, top, name, {"#": PALE, "q": LAVENDER})
-    line, font = "Your AI engineering team. One terminal.", ImageFont.truetype(FONT, words, index=1)
-    d.text((640, top + 5 * name + words * 3 // 2), line, font=font, fill="#e6e9fb", anchor="mm", stroke_width=4, stroke_fill="#1a1b2b")
+    logo, big = kraken(name * 2), ImageFont.truetype(NAME_FONT, name, index=1)
+    small = ImageFont.truetype(NAME_FONT, words)
+    chaos, both = d.textlength("Chaos", big), d.textlength("ChaosKraken", big)
+    left, middle = int(1280 - logo.width - name // 2 - both) // 2, (sky - 20) // 2
+    img.paste(logo, (left, middle - name), logo)
+    x, base = left + logo.width + name // 2, middle + name // 5
+    over = {"stroke_width": 5, "stroke_fill": "#221e3a"}  # hides the stars behind the letters
+    d.text((x + chaos, base), "Kraken", VIOLET, big, "ls", **over)
+    d.text((x, base), "Chaos", PALE, big, "ls", **over)
+    x += name // 20
+    for letter in "ORCHESTRATE CHAOS.":
+        d.text((x, base + words * 2), letter, "#b9bdd0", small, "ls", **over)
+        x += d.textlength(letter, small) + words // 4
     img.save(os.path.join(OUT, file), optimize=True)
 
 
 def main():
     os.makedirs(OUT, exist_ok=True)
-    ink = {"p": LAVENDER, "c": CYAN}
-    dots = "".join(
-        f'<rect x="{x}" y="{y}" width="1" height="1" fill="{ink[c]}"/>'
-        for y, row in enumerate(HEX) for x, c in enumerate(row) if c in ink)
+    lines = "".join(
+        f'<polyline stroke-width="{width}" points="{" ".join(f"{x},{y}" for x, y in points)}"/>' for width, points in KRAKEN)
     with open(os.path.join(OUT, "swarm-logo.svg"), "w") as f:
-        f.write('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 14 14" width="112" height="112" '
-                f'shape-rendering="crispEdges" role="img" aria-label="SwarmHQ logo">{dots}</svg>\n')
+        f.write('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1044 956" width="1044" height="956" fill="none" '
+                f'stroke="{VIOLET}" stroke-linejoin="round" role="img" aria-label="ChaosKraken logo">{lines}</svg>\n')
     frame = Image.open(sys.argv[1]).convert("RGB")
-    poster(frame, 480, 12, 24, "swarm-banner.png")
-    poster(frame, 640, 22, 36, "social-preview.png")
+    poster(frame, 480, 54, 17, "swarm-banner.png")
+    poster(frame, 640, 100, 32, "social-preview.png")
 
 
 if __name__ == "__main__":

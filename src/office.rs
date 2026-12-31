@@ -1,4 +1,4 @@
-//! The SwarmHQ office: our own floor plan, sized to the agents present, where each
+//! The ChaosKraken office: our own floor plan, sized to the agents present, where each
 //! character stands for observed state only. Working or waiting: at their desk. Idle
 //! for a while: the lounge, except swarm's own workers, who keep their desks. Just used the shared board: standing at the noticeboard.
 
@@ -483,7 +483,7 @@ impl Office {
                     .unwrap_or(Goal::Desk(seat))
             } else if let Some(side) = meets {
                 Goal::Table(side)
-            // SwarmHQ's own workers stay put: their desk is where you reach them.
+            // ChaosKraken's own workers stay put: their desk is where you reach them.
             } else if own.is_none() && word == "IDLE" && since(a.state_started_at) > SETTLE {
                 current
                     .filter(|g| matches!(g, Goal::Idle(_)))
@@ -1187,22 +1187,17 @@ fn back_wall(c: &mut Canvas, plan: &Plan, p: &Palette, t: u64) {
             c.blend(x, end + i as i32, px(p.deep), dark);
         }
     }
-    // The sign: a hexagon and the name in neon.
+    // The sign: the kraken, where it fits, and the name in neon.
     let neon = px(p.accent);
     let mid = (end - 3) / 2;
-    let sign = if end >= 12 { 49 } else { 0 };
+    let logo = if plan.board.0 >= 62 { 12 } else { 0 };
+    let sign = if end >= 12 { logo + 49 } else { 0 };
     if sign > 0 {
         c.glow((sign / 2, mid + 1), (sign / 2 + 4, 9), neon, 0.22);
-        for (row, (a, b)) in [(3, 3), (1, 5), (0, 6), (0, 6), (0, 6), (1, 5), (3, 3)]
-            .into_iter()
-            .enumerate()
-        {
-            let y = mid - 3 + row as i32;
-            c.put(4 + a, y, neon);
-            c.put(4 + b, y, neon);
+        if logo > 0 {
+            c.kraken(3, mid - 3, neon, px(p.deep));
         }
-        c.rect(6, mid - 1, 3, 3, px(p.info));
-        c.wordmark(14, mid - 2, mix(neon, [255; 3], 0.75), neon);
+        c.wordmark(logo + 2, mid - 2, mix(neon, [255; 3], 0.75), neon);
     }
 
     let (from, to) = (sign + 2, plan.board.0 - 3);
