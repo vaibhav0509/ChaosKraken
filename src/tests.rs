@@ -50,6 +50,7 @@ fn screen(model: &Model, tab: Tab, size: (u16, u16), office: &office::Office) ->
                 cast: Some(&story.cast),
                 summary: false,
                 now: model.started + NOW,
+                terms: &[],
             },
             office,
         )
@@ -251,17 +252,35 @@ fn all_views_fit_every_size_and_follow_the_theme() {
     ];
     for size in sizes {
         for tab in Tab::ALL {
-            let area = ui::areas(ratatui::layout::Rect::new(0, 0, size.0, size.1), tab, 4).office;
+            let area = ui::areas(
+                ratatui::layout::Rect::new(0, 0, size.0, size.1),
+                tab,
+                4,
+                ui::Pane::None,
+            )
+            .office;
             let now = player.now();
             office.render(&player.model, area, now, 0);
             screen(&player.model, tab, size, &office);
             screen(&empty, tab, size, &office);
         }
     }
-    let medium = ui::areas(ratatui::layout::Rect::new(0, 0, 100, 30), Tab::Office, 4).office;
+    let medium = ui::areas(
+        ratatui::layout::Rect::new(0, 0, 100, 30),
+        Tab::Office,
+        4,
+        ui::Pane::None,
+    )
+    .office;
     office.render(&player.model, medium, player.model.started, 0);
     assert!(office.drawn(), "{medium:?}");
-    let small = ui::areas(ratatui::layout::Rect::new(0, 0, 80, 24), Tab::Office, 4).office;
+    let small = ui::areas(
+        ratatui::layout::Rect::new(0, 0, 80, 24),
+        Tab::Office,
+        4,
+        ui::Pane::None,
+    )
+    .office;
     let now = player.now();
     office.render(&player.model, small, now, 0);
     let shown = screen(&player.model, Tab::Office, (80, 24), &office);
@@ -269,7 +288,13 @@ fn all_views_fit_every_size_and_follow_the_theme() {
         shown.contains("enlarge the terminal") && shown.contains("Codex"),
         "{shown}"
     );
-    let area = ui::areas(ratatui::layout::Rect::new(0, 0, 160, 50), Tab::Office, 4).office;
+    let area = ui::areas(
+        ratatui::layout::Rect::new(0, 0, 160, 50),
+        Tab::Office,
+        4,
+        ui::Pane::None,
+    )
+    .office;
     // Let the characters walk in.
     for tenth in 400..=520 {
         player.seek(Duration::from_millis(tenth * 100));
@@ -315,7 +340,7 @@ fn labels_stay_on_their_characters() {
     for (w, h) in [(100, 30), (120, 40), (160, 50), (213, 55), (300, 80)] {
         let mut player = Player::new(demo::ROOT.into(), demo::script(), SystemTime::now());
         let mut office = office::Office::new();
-        let area = ui::areas(Rect::new(0, 0, w, h), Tab::Office, 4).office;
+        let area = ui::areas(Rect::new(0, 0, w, h), Tab::Office, 4, ui::Pane::None).office;
         let (mut frames, mut named) = (0, 0);
         for tick in 16..430u64 {
             player.seek(Duration::from_millis(tick * 200));
@@ -653,7 +678,13 @@ fn people_walk_around_each_other_and_arrive() {
     for (w, h) in [(100, 30), (120, 40), (160, 50), (213, 55)] {
         let mut player = Player::new(demo::ROOT.into(), demo::script(), SystemTime::now());
         let mut office = office::Office::new();
-        let area = ui::areas(ratatui::layout::Rect::new(0, 0, w, h), Tab::Office, 4).office;
+        let area = ui::areas(
+            ratatui::layout::Rect::new(0, 0, w, h),
+            Tab::Office,
+            4,
+            ui::Pane::None,
+        )
+        .office;
         // Where each walker was when last seen to have got anywhere.
         let mut walking: std::collections::HashMap<_, ((i32, i32), u64)> = Default::default();
         let (mut overlaps, mut frames) = (0, 0);
@@ -764,4 +795,190 @@ fn an_ended_session_keeps_its_history() {
         "{table}"
     );
     assert!(!shown.contains('\u{1b}') && !table.contains('\u{1b}'));
+}
+
+/// Reads the terminal until `done` holds, as the main loop would.
+async fn until(t: &mut Term, done: impl Fn(&Term) -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !done(t) {
+        assert!(Instant::now() < deadline, "got: {}", t.text());
+        t.poll().await;
+    }
+}
+
+fn sh(script: &str) -> Term {
+    let mut cmd = portable_pty::CommandBuilder::new("/bin/sh");
+    cmd.args(["-c", script]);
+    Term::start(cmd, Path::new("/tmp"), "s".into()).unwrap()
+}
+
+#[tokio::test]
+async fn a_terminal_takes_input_resizes_answers_and_exits() {
+    let mut t = sh("read a; echo got:$a; read b; stty size; exit 3");
+    t.key(&event::KeyEvent::from(KeyCode::Char('h')));
+    t.paste("i\n");
+    until(&mut t, |t| t.text().contains("got:hi")).await;
+    t.resize(ratatui::layout::Rect::new(0, 0, 91, 17)).unwrap();
+    t.paste("\n");
+    until(&mut t, |t| {
+        t.text().contains("17 91") && t.exited == Some(3)
+    })
+    .await;
+
+    // A program that asks where the cursor is waits for the answer.
+    let mut t = sh("stty raw -echo; printf 'ab\\033[6n'; dd bs=1 count=6 2>/dev/null | od -c");
+    until(&mut t, |t| t.text().contains("1   ;   3   R")).await;
+}
+
+#[tokio::test]
+async fn heavy_output_arrives_whole_and_closing_ends_only_that_program() {
+    let mut other = sh("read x; echo still here");
+    let mut t =
+        sh("i=0; while [ $i -lt 20000 ]; do echo line $i; i=$((i+1)); done; echo pid:$$; sleep 60");
+    until(&mut t, |t| t.text().contains("pid:")).await;
+    assert!(t.text().contains("line 19999\npid:"));
+    let text = t.text();
+    let pid = text.split("pid:").nth(1).unwrap().trim().to_string();
+    let alive = || {
+        std::process::Command::new("kill")
+            .args(["-0", &pid])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    };
+    assert!(alive());
+    drop(t);
+    assert!(!alive());
+    other.paste("\n");
+    until(&mut other, |t| t.text().contains("still here")).await;
+}
+
+#[test]
+fn keys_reach_a_terminal_as_bytes_and_only_one_leaves_it() {
+    use event::KeyEvent;
+    let (none, ctrl, alt) = (KeyModifiers::NONE, KeyModifiers::CONTROL, KeyModifiers::ALT);
+    for (code, held, app, want) in [
+        (KeyCode::Char('q'), none, false, "q"),
+        (KeyCode::Char('é'), none, false, "é"),
+        (KeyCode::Char('c'), ctrl, false, "\x03"),
+        (KeyCode::Char('j'), ctrl, false, "\n"),
+        (KeyCode::Esc, none, false, "\x1b"),
+        (KeyCode::Tab, none, false, "\t"),
+        (KeyCode::BackTab, KeyModifiers::SHIFT, false, "\x1b[Z"),
+        (KeyCode::Enter, alt, false, "\x1b\r"),
+        (KeyCode::Backspace, none, false, "\x7f"),
+        (KeyCode::Up, none, false, "\x1b[A"),
+        (KeyCode::Up, none, true, "\x1bOA"),
+        (KeyCode::Left, ctrl, true, "\x1b[1;5D"),
+        (KeyCode::Delete, none, false, "\x1b[3~"),
+        (KeyCode::F(1), none, false, "\x1bOP"),
+        (KeyCode::F(12), none, false, "\x1b[24~"),
+    ] {
+        let key = KeyEvent::new(code, held);
+        assert_eq!(term::encode(&key, app), want.as_bytes(), "{key:?}");
+        assert!(!term::leaves(&key));
+    }
+    // Ctrl+] as terminals with and without the newer keyboard protocol report it.
+    for c in [']', '5'] {
+        assert!(term::leaves(&KeyEvent::new(KeyCode::Char(c), ctrl)));
+        assert!(!term::leaves(&KeyEvent::new(KeyCode::Char(c), none)));
+    }
+    assert_eq!(
+        term::pasted("a\nb\x1b[201~c", true),
+        b"\x1b[200~a\rb[201~c\x1b[201~"
+    );
+}
+
+#[tokio::test]
+async fn a_hidden_terminal_keeps_running_beside_a_noisy_one_and_scrolls_back() {
+    let mut terms = [
+        Some(sh("while :; do echo noise; done")),
+        None,
+        Some(sh(
+            "i=0; while [ $i -lt 300 ]; do echo row $i; i=$((i+1)); done; echo done; sleep 60",
+        )),
+    ];
+    let (mut turn, mut noise) = (0, 0);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !terms[2].as_ref().unwrap().text().contains("done") {
+        assert!(Instant::now() < deadline);
+        let (i, bytes) = term::output(&mut terms, &mut turn).await;
+        noise += usize::from(i == 0);
+        terms[i].as_mut().unwrap().show(&bytes);
+    }
+    assert!(noise > 0);
+    let t = terms[2].as_mut().unwrap();
+    t.wheel(true, (0, 0));
+    assert_eq!(t.back(), 3);
+    assert!(!t.text().contains("done") && t.text().contains("row 290"));
+    // New output does not move what is being read; typing goes back to the end.
+    t.show(b"more\r\n");
+    assert_eq!(t.back(), 4);
+    t.paste("x");
+    assert_eq!(t.back(), 0);
+}
+
+/// Own sessions sit at their desk by exact id, everyone else after the kept desks, and a
+/// click finds what is drawn there.
+#[test]
+fn desks_belong_to_sessions_and_can_be_clicked() {
+    use office::Hit;
+    use ratatui::layout::{Position, Rect};
+    let start = SystemTime::now();
+    let mut model = Model::new("/repo".into(), start);
+    let begin = |model: &mut Model, session: &str| {
+        let line = serde_json::json!({"type": "session.started", "provider": "claude-code",
+            "session": session, "folder": "/repo", "agent": session.len().to_string(), "ts": 1});
+        model.play(&line, start);
+    };
+    begin(&mut model, "x");
+    begin(&mut model, "own");
+    let id = |s: &str| {
+        let mut all = model.scene.agents.values();
+        all.find(|a| &*a.session_id == s).unwrap().agent_id
+    };
+    let sessions = vec![None, Some("own".to_string()), None, None];
+    assert_eq!(term::owner(&model, id("own"), &sessions), Some(1));
+    assert_eq!(term::owner(&model, id("x"), &sessions), None);
+    for (w, h, pane) in [
+        (160, 50, ui::Pane::Beside),
+        (140, 40, ui::Pane::Beside),
+        (213, 55, ui::Pane::Beside),
+        (120, 40, ui::Pane::None),
+    ] {
+        let area = ui::areas(Rect::new(0, 0, w, h), Tab::Office, 0, pane).office;
+        let mut office = office::Office::new();
+        office.workers = sessions.clone();
+        office.render(&model, area, start, 0);
+        assert!(office.drawn(), "{w}x{h}");
+        assert_eq!(office.seat(id("own")), Some(1));
+        assert!(office.seat(id("x")).unwrap() >= 4, "{w}x{h}");
+        let mut found = std::collections::HashSet::new();
+        for at in area.positions() {
+            match office.hit(area, &model, 0, at) {
+                Some(Hit::Desk(i)) => found.insert(format!("desk {i}")),
+                Some(Hit::Person(p)) => found.insert(model.name_of(&p)),
+                None => continue,
+            };
+        }
+        for want in ["desk 0", "desk 1", "desk 2", "desk 3", "Claude", "Claude 2"] {
+            assert!(found.contains(want), "{w}x{h}: {want} in {found:?}");
+        }
+        assert_eq!(
+            office.hit(area, &model, 0, Position::new(w - 1, h - 1)),
+            None
+        );
+        // Idle for long: the outsider goes to the lounge, the own worker stays.
+        let before = office.columns(area);
+        for tenth in 1..=200 {
+            office.render(&model, area, start + Duration::from_millis(tenth * 100), 0);
+        }
+        let after = office.columns(area);
+        assert_eq!(after[&id("own")], before[&id("own")], "{w}x{h}");
+        assert_ne!(after[&id("x")], before[&id("x")], "{w}x{h}");
+    }
+    let nav = Rect::new(0, 1, 160, 1);
+    let at = |x| ui::tab_at(nav, Tab::Office, x);
+    assert_eq!((at(0), at(12), at(159)), (Some('1'), Some('2'), None));
 }

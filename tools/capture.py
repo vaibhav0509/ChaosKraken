@@ -39,7 +39,7 @@ def draw(screen, cw, fonts):
                 fg, bg = bg, fg
             px, py = x * cw, y * ch
             d.rectangle((px, py, px + cw - 1, py + ch - 1), fill=bg)
-            s = c.data
+            s = c.data or " "  # the second half of a wide character is empty
             if s == "▀":
                 d.rectangle((px, py, px + cw - 1, py + cw - 1), fill=fg)
             elif s in BLOCKS[1:]:

@@ -39,7 +39,7 @@ cargo run --release -- --demo
 
 ![The office: Claude, Hermes and Claude 2 working, Codex waiting for approval](docs/assets/office.png)
 
-Each session gets its own look and colour, separate from its provider, and keeps them in every view and in replay. Two Claude sessions are two different people. Desks, a noticeboard, a meeting table and a lounge show working, sharing, handing over and idling. The inspector shows the selected agent's state, current task, board activity and recent tool calls.
+Each session gets its own look and colour, separate from its provider, and keeps them in every view and in replay. Two Claude sessions are two different people. Desks, a noticeboard, a meeting table and a lounge show working, sharing, handing over and idling. Workers you start in Swarm stay at their numbered desks when idle. The inspector shows the selected agent's state, current task, board activity and recent tool calls.
 
 ### Mission Control
 
@@ -110,6 +110,10 @@ Without installing, use `cargo run --release -- <arguments>`, for example `cargo
 | `n` | Follow a task in the Hive and Board |
 | `s`, `f` | Sort, filter Mission Control |
 | `p` | Hold the event feed |
+| Click a desk, or `←` `→` then `w` | Start Claude Code at one of the four numbered desks, or go back to typing in it |
+| `Ctrl+]`, or click the office | From Claude's terminal back to the office. Every other key there goes to Claude |
+| `z` | Terminal on the whole screen, or beside the office |
+| Wheel, `Shift+PgUp` `Shift+PgDn` | Scroll a terminal back; typing returns to the end |
 | `t`, `m` | Next theme, still office |
 | `Space`, `←` `→`, `,` `.` | Play or pause, seek 5 s, previous or next event |
 | `+` `-`, `r` | Speed 0.5x to 8x, restart |
@@ -186,7 +190,9 @@ Live, demo and replay share one model, so what you see in a demo is what the rea
 
 ## Privacy
 
-Swarm runs locally, makes no network requests and sends no telemetry.
+Swarm runs locally, makes no network requests and sends no telemetry. The Claude Code you start with `w` is the normal program with your own settings: it talks to its provider and keeps its own history.
+
+What that terminal shows and what you type in it stay in Swarm's memory and never reach the log.
 
 | | |
 |---|---|
@@ -202,6 +208,9 @@ Hook events and board names are not authenticated: any program running as you ca
 
 ## Limits
 
+- Up to four Claude Code sessions can run inside Swarm. Quitting Swarm ends them (it asks first). Sessions started elsewhere are only watched, and a subagent has no terminal of its own: clicking it opens its parent's.
+- Below 140 columns a terminal takes the whole window while you type in it.
+- Swarm uses the mouse, so selecting text needs your terminal's modifier key, often `Shift` or `Option`.
 - There is no "error" state: the hooks used here do not report failed tool calls.
 - "Between calls" lasts up to 20 s (60 s for a subagent) before an agent counts as idle, because no event marks the end of a turn.
 - A finished Claude subagent stays in the office until its parent session ends.

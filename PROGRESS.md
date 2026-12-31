@@ -4,6 +4,17 @@
 
 **Phase:** ready for a first public commit, once a licence is chosen. The project moved from `~/Documents/GitHub/swarm` to `Agent_Swarm_UI`; nothing is committed yet.
 
+## Interactive workspace (in progress)
+
+Goal: four desks you click to start or open a Claude session, its real terminal beside the office.
+
+- **Done:** four sessions at once (`src/term.rs`), numbered desks, clicks, scrollback, `z` full screen, exact match of session id to desk, "needs you" in the header, quit question.
+- **Checked:** 24 tests. A scripted run with a stand-in `claude` at 120×40, 160×50 and 213×55: clicks, typing, switching, scrolling, an outside agent, exit and reuse of a desk, quitting while one session floods output. Real Claude: one prompt and reply, and starting two sessions.
+- **Bug found and fixed:** closing a session that was printing without pause froze Swarm (macOS waits for the output to be read).
+- **Not checked:** a real approval prompt, a long real session, `Ctrl+]` and clicks in cmux by hand, Linux.
+- **Known:** while a session prints without pause Swarm uses about 90% of one core. The Mission Control view does not list free desks.
+- **Later:** simulated terminal in the demo, mouse inside Claude, new README and video.
+
 ## Done in the launch pass
 
 - **Identity:** each session has its own name, look and colour, the same in all views and in replay.

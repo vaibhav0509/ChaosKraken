@@ -6,17 +6,20 @@ use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Clear, Padding, Paragraph};
+use ratatui::widgets::{Block, BorderType, Clear, Padding, Paragraph, Wrap};
 
 use crate::art::{Look, px};
 use crate::labels;
 use crate::model::{Entry, Model, busy, clean, grouped};
 use crate::office::Office;
 use crate::replay::Cast;
+use crate::term::{self, Term};
 use crate::theme::Palette;
 use crate::{hive, views};
 
 pub const MIN: (u16, u16) = (60, 18);
+/// Narrower than this, an agent's terminal takes the whole body.
+const SPLIT: u16 = 140;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Tab {
@@ -84,6 +87,16 @@ pub struct Ui {
     pub only_picked: bool,
     /// `s`: Mission Control sort column.
     pub sort: usize,
+    /// Which of swarm's own workers is chosen, from 0.
+    pub desk: usize,
+    /// `z`: the terminal takes the whole body.
+    pub zoom: bool,
+    /// The keyboard belongs to the agent's terminal.
+    pub typing: bool,
+    /// Asking whether to end the running agents and quit.
+    pub quitting: bool,
+    /// Something that went wrong, until the next key.
+    pub notice: Option<String>,
 }
 
 impl Ui {
@@ -105,6 +118,16 @@ pub struct View<'a> {
     pub cast: Option<&'a Cast>,
     pub summary: bool,
     pub now: SystemTime,
+    /// The terminals of swarm's own workers. Empty where it cannot run any.
+    pub terms: &'a [Option<Term>],
+}
+
+/// Where the chosen worker's terminal goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pane {
+    None,
+    Beside,
+    Full,
 }
 
 pub struct Areas {
@@ -114,12 +137,29 @@ pub struct Areas {
     pub footer: Rect,
     pub office: Rect,
     pub inspector: Option<Rect>,
+    /// Takes the inspector's place, or the whole body in a narrow window.
+    pub terminal: Option<Rect>,
     pub feed: Rect,
+}
+
+/// The areas for what is on screen now. A full terminal gives way to the office as soon
+/// as the keyboard does.
+pub fn layout(screen: Rect, ui: &Ui, tracks: usize, terms: &[Option<Term>]) -> Areas {
+    let pane = if ui.tab != Tab::Office || terms.iter().all(Option::is_none) {
+        Pane::None
+    } else if screen.width >= SPLIT && !ui.zoom {
+        Pane::Beside
+    } else if ui.typing {
+        Pane::Full
+    } else {
+        Pane::None
+    };
+    areas(screen, ui.tab, tracks, pane)
 }
 
 /// Where everything goes. The office takes what is left after the chrome; `tracks` is how
 /// many people a replay has.
-pub fn areas(screen: Rect, tab: Tab, tracks: usize) -> Areas {
+pub fn areas(screen: Rect, tab: Tab, tracks: usize, pane: Pane) -> Areas {
     let [header, nav, body, footer] = Layout::vertical([
         Constraint::Length(1),
         Constraint::Length(1),
@@ -128,13 +168,22 @@ pub fn areas(screen: Rect, tab: Tab, tracks: usize) -> Areas {
     ])
     .areas(screen);
     let pictured = matches!(tab, Tab::Office | Tab::Replay);
-    let (left, inspector) = if pictured && screen.width >= 100 {
+    let (left, terminal) = if pane == Pane::Beside {
+        let side = Constraint::Percentage(54);
+        let [l, t] = Layout::horizontal([Constraint::Fill(1), side]).areas(body);
+        (l, Some(t))
+    } else if pane == Pane::Full {
+        (Rect::ZERO, Some(body))
+    } else {
+        (body, None)
+    };
+    let (left, inspector) = if pictured && pane == Pane::None && screen.width >= 100 {
         let side = (screen.width * 28 / 100).clamp(30, 60);
         let [l, i] =
             Layout::horizontal([Constraint::Fill(1), Constraint::Length(side)]).areas(body);
         (l, Some(i))
     } else {
-        (body, None)
+        (left, None)
     };
     let feed_rows = match tab {
         // Replay has a ruler, one track per agent and the marks instead of the feed.
@@ -154,6 +203,12 @@ pub fn areas(screen: Rect, tab: Tab, tracks: usize) -> Areas {
             _ => 33,
         })
         .clamp(4, feed_rows);
+    // Beside a terminal the desks matter more than the feed.
+    let feed_rows = match pane {
+        Pane::Beside if screen.height < 46 => 0,
+        Pane::Beside => 5,
+        _ => feed_rows,
+    };
     let [office, feed] =
         Layout::vertical([Constraint::Fill(1), Constraint::Length(feed_rows)]).areas(left);
     Areas {
@@ -163,7 +218,50 @@ pub fn areas(screen: Rect, tab: Tab, tracks: usize) -> Areas {
         footer,
         office,
         inspector,
+        terminal,
         feed,
+    }
+}
+
+/// What a bordered panel leaves for its content.
+pub fn inside(area: Rect) -> Rect {
+    Block::bordered().inner(area)
+}
+
+fn terminal(f: &mut Frame, area: Rect, view: &View, p: Palette) {
+    let (desk, focused) = (view.ui.desk, view.ui.typing);
+    let color = if focused { p.accent } else { p.border };
+    let term = view.terms[desk].as_ref();
+    let (state, tone) = match term {
+        None => (" ○ FREE ".into(), p.muted),
+        Some(t) => match (t.exited, t.back()) {
+            (Some(code), _) => (format!(" ○ EXITED {code} · Enter closes "), p.muted),
+            (_, 1..) => (format!(" ↑ {} LINES BACK ", t.back()), p.waiting),
+            _ if focused => (" ● FOCUSED ".into(), p.working),
+            _ => (" ● RUNNING · w to type ".into(), p.muted),
+        },
+    };
+    let folder = term.map_or(String::new(), |t| format!("· {} ", clean(&t.folder)));
+    let title = format!(" WORKER {} · CLAUDE CODE {folder}", desk + 1);
+    let title = Line::styled(title, Style::new().fg(color).add_modifier(Modifier::BOLD));
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(Style::new().fg(color))
+        .style(Style::new().bg(p.deep))
+        .title(title)
+        .title(Line::styled(state, Style::new().fg(tone)).right_aligned());
+    f.render_widget(block, area);
+    let inner = inside(area);
+    if let Some(term) = term {
+        term.paint(inner, f.buffer_mut(), focused, p);
+    } else {
+        let middle = Rect {
+            y: inner.y + inner.height / 2,
+            height: 1,
+            ..inner
+        };
+        let text = Line::raw("+ Press w or click here to start Claude Code").centered();
+        f.render_widget(text.style(Style::new().fg(p.secondary)), middle);
     }
 }
 
@@ -272,7 +370,22 @@ fn header(f: &mut Frame, area: Rect, view: &View, p: Palette) {
         .unwrap_or_default();
     let noun = if agents == 1 { "agent" } else { "agents" };
     let bold = Modifier::BOLD;
+    let sessions = term::sessions(view.terms);
+    let calling = view.model.agents().into_iter().find_map(|a| {
+        let waits = view.model.status(a).1 == "WAITING";
+        waits.then(|| term::owner(view.model, a.agent_id, &sessions))?
+    });
+    let calling = calling.map_or(String::new(), |i| {
+        format!("! Worker {} needs you   ", i + 1)
+    });
+    let own = view.terms.iter().flatten().filter(|t| t.running()).count();
+    let own = match own {
+        0 => String::new(),
+        n => format!("{n}/{} workers   ", view.terms.len()),
+    };
     let right = Line::from(vec![
+        Span::styled(calling, Style::new().fg(p.waiting).add_modifier(bold)),
+        Span::styled(own, Style::new().fg(p.secondary)),
         Span::styled(mode, Style::new().fg(color).add_modifier(bold)),
         Span::styled(
             format!("   {agents} {noun}   "),
@@ -298,16 +411,35 @@ fn header(f: &mut Frame, area: Rect, view: &View, p: Palette) {
     f.render_widget(right, right_area);
 }
 
-fn nav(f: &mut Frame, area: Rect, tab: Tab, p: Palette) {
-    let wide = area.width >= 72;
-    let spans = Tab::ALL.iter().enumerate().flat_map(|(i, t)| {
-        let chosen = *t == tab;
-        let title = if wide || chosen {
+/// The key and title of each view, as wide as the row allows.
+fn tabs(width: u16, tab: Tab) -> [(String, String); 5] {
+    let mut n = 0;
+    Tab::ALL.map(|t| {
+        n += 1;
+        let title = if width >= 72 || t == tab {
             format!(" {} ", t.title())
         } else {
-            String::new()
+            " ".into()
         };
-        let (key, name) = if chosen {
+        (format!(" {n}"), title)
+    })
+}
+
+/// The number of the view whose title is at column `x`.
+pub fn tab_at(area: Rect, tab: Tab, x: u16) -> Option<char> {
+    let mut end = area.x;
+    ('1'..)
+        .zip(tabs(area.width, tab))
+        .find_map(|(n, (key, title))| {
+            end += (key.len() + title.len() + 1) as u16;
+            (x < end).then_some(n)
+        })
+}
+
+fn nav(f: &mut Frame, area: Rect, tab: Tab, p: Palette) {
+    let titles = Tab::ALL.into_iter().zip(tabs(area.width, tab));
+    let spans = titles.flat_map(|(t, (key, title))| {
+        let (ink, name) = if t == tab {
             let on = Style::new()
                 .fg(p.deep)
                 .bg(p.accent)
@@ -317,8 +449,8 @@ fn nav(f: &mut Frame, area: Rect, tab: Tab, p: Palette) {
             (Style::new().fg(p.secondary), Style::new().fg(p.muted))
         };
         [
-            Span::styled(format!(" {}", i + 1), key),
-            Span::styled(if title.is_empty() { " ".into() } else { title }, name),
+            Span::styled(key, ink),
+            Span::styled(title, name),
             Span::raw(" "),
         ]
     });
@@ -330,7 +462,11 @@ fn nav(f: &mut Frame, area: Rect, tab: Tab, p: Palette) {
 
 fn footer(f: &mut Frame, area: Rect, view: &View, p: Palette) {
     let keys: &[(&str, &str)] = match view.ui.tab {
+        _ if view.ui.typing => &[("Ctrl+]", "back to the office · all other keys go to Claude")],
         Tab::Office => &[
+            ("←→", "desk"),
+            ("w", "Claude"),
+            ("z", "full"),
             ("Tab", "view"),
             ("↑↓", "agent"),
             ("Enter", "details"),
@@ -370,9 +506,9 @@ fn footer(f: &mut Frame, area: Rect, view: &View, p: Palette) {
     };
     // Narrow: drop the least needed, so help and quit always show.
     let narrow = area.width < 90;
-    let keys = keys
-        .iter()
-        .filter(|k| !narrow || !matches!(k.1, "hold feed" | "theme" | "agent" | "restart"));
+    let keys = keys.iter().filter(|k| {
+        !narrow || !matches!(k.1, "hold feed" | "theme" | "agent" | "restart" | "details")
+    });
     let spans = keys.flat_map(|(key, what)| {
         [
             Span::styled(format!(" {key} "), Style::new().fg(p.text).bg(p.elevated)),
@@ -708,11 +844,13 @@ pub fn draw(f: &mut Frame, view: &View, office: &Office) {
         f.render_widget(Paragraph::new(lines), screen);
         return;
     }
-    let a = areas(screen, view.ui.tab, view.cast.map_or(0, |c| c.tracks.len()));
+    let tracks = view.cast.map_or(0, |c| c.tracks.len());
+    let a = layout(screen, view.ui, tracks, view.terms);
     header(f, a.header, view, p);
     nav(f, a.nav, view.ui.tab, p);
     footer(f, a.footer, view, p);
     match view.ui.tab {
+        Tab::Office if a.office.is_empty() => {}
         Tab::Office | Tab::Replay => {
             if !office.drawn() {
                 compact(f, a.office, view, p);
@@ -722,7 +860,8 @@ pub fn draw(f: &mut Frame, view: &View, office: &Office) {
             if let Some(side) = a.inspector {
                 inspector(f, side, view, p, view.ui.inspect);
             }
-            if view.ui.tab == Tab::Office {
+            if a.feed.is_empty() {
+            } else if view.ui.tab == Tab::Office {
                 feed(f, a.feed, view, p);
             } else {
                 views::timeline(f, a.feed, view, p);
@@ -732,12 +871,16 @@ pub fn draw(f: &mut Frame, view: &View, office: &Office) {
         Tab::Collaboration => hive::hive(f, a.body, view, p),
         Tab::Board => views::board(f, a.body, view, p),
     }
-    if view.ui.inspect && a.inspector.is_none() {
+    if let Some(area) = a.terminal {
+        terminal(f, area, view, p);
+    }
+    if view.ui.inspect && a.inspector.is_none() && !view.ui.typing {
         let rect = overlay(f, a.body, 44, 28);
         inspector(f, rect, view, p, true);
     }
     // Everyone gone after a real session is not the same as nobody ever here.
     let over = view.ui.tab == Tab::Office
+        && view.terms.iter().all(Option::is_none)
         && view.model.scene.agents.is_empty()
         && !view.model.people.is_empty();
     if view.summary || over {
@@ -755,6 +898,12 @@ pub fn draw(f: &mut Frame, view: &View, office: &Office) {
     }
     if view.ui.help {
         let text = [
+            ("click", "a desk to start Claude, an agent to see it"),
+            ("← →", "choose one of the four desks"),
+            ("w", "start Claude there, or type in its terminal"),
+            ("z", "terminal on the whole screen, or beside"),
+            ("wheel", "scroll a terminal back, also ⇧PgUp ⇧PgDn"),
+            ("Ctrl+]", "from the terminal back to the office"),
             ("Tab ⇧Tab", "next / previous view"),
             ("1-5", "jump to a view"),
             ("↑ ↓", "pick an agent"),
@@ -780,5 +929,22 @@ pub fn draw(f: &mut Frame, view: &View, office: &Office) {
         let rect = overlay(f, screen, 54, text.len() as u16 + 2);
         let text = text.to_vec();
         f.render_widget(Paragraph::new(text).block(panel(" KEYS ", p)), rect);
+    }
+    let ask = if view.ui.quitting {
+        let n = view.terms.iter().flatten().filter(|t| t.running()).count();
+        let what = if n == 1 { "session is" } else { "sessions are" };
+        Some((
+            " QUIT SWARM ",
+            format!(
+                "{n} Claude {what} still running here. Quitting ends what swarm started; agents started elsewhere are not touched.\n\ny  end and quit      any other key  stay"
+            ),
+        ))
+    } else {
+        view.ui.notice.clone().map(|n| (" NOT STARTED ", n))
+    };
+    if let Some((title, text)) = ask {
+        let rect = overlay(f, screen, 58, 8);
+        let text = Paragraph::new(text).wrap(Wrap { trim: true });
+        f.render_widget(text.block(panel(title, p)), rect);
     }
 }

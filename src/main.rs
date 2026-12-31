@@ -12,27 +12,36 @@ mod model;
 mod office;
 mod record;
 mod replay;
+mod term;
 mod theme;
 mod ui;
 mod views;
 
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Context, Result};
 use pixtuoid_core::Transport;
 use pixtuoid_core::source::claude_code::ClaudeCodeSource;
 use pixtuoid_core::source::hook::HookRouter;
 use pixtuoid_core::source::{Source, TaggedReceiver};
-use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
+use ratatui::crossterm::event::{
+    self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
+    Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind,
+};
+use ratatui::crossterm::execute;
+use ratatui::layout::Position;
 use tokio::sync::mpsc;
 
 use model::Model;
 use replay::Player;
+use term::Term;
 use ui::{Mode, Tab, Ui};
 
 const SEEK: Duration = Duration::from_secs(5);
+/// An agent's output is drawn at most this often.
+const FRAME: Duration = Duration::from_millis(16);
 
 /// Subscribes to whoever owns the socket; owns it if nobody does.
 /// shortcut: hooks only, no transcript watchers, add them when a provider without hooks matters.
@@ -53,6 +62,21 @@ fn take(
     };
     log.write(&line).context("writing the event log")?;
     Ok(Some(line.to_string()))
+}
+
+/// Puts the keyboard in the chosen worker's terminal, starting Claude there if it is free.
+fn work(view: &mut Ui, terms: &mut [Option<Term>], folder: &Path) {
+    let slot = &mut terms[view.desk];
+    if slot.is_none() {
+        match Term::claude(folder) {
+            Ok(t) => *slot = Some(t),
+            Err(e) => {
+                view.notice = Some(format!("{e:#}"));
+                return;
+            }
+        }
+    }
+    (view.tab, view.typing) = (Tab::Office, true);
 }
 
 /// `$XDG_STATE_HOME/swarm`, default `~/.local/state/swarm`.
@@ -113,6 +137,12 @@ async fn main() -> Result<()> {
     let root = root
         .canonicalize()
         .with_context(|| format!("no such folder: {}", root.display()))?;
+    // Where swarm starts Claude: the folder it shows, or the one it was run from.
+    let workplace = if everywhere {
+        std::env::current_dir()?
+    } else {
+        root.clone()
+    };
     let state = state_dir()?;
     let board_path = board::path_for(&state, &root)?;
     if serve_board {
@@ -162,6 +192,22 @@ async fn main() -> Result<()> {
     // Piped output prints the log lines instead of drawing.
     let mut terminal = std::io::stdout().is_terminal().then(ratatui::init);
     let mut input = terminal.is_some().then(keys);
+    if terminal.is_some() {
+        execute!(std::io::stdout(), EnableBracketedPaste)?;
+        // Clicks only do something where there are desks to click.
+        if mode == Mode::Live {
+            execute!(std::io::stdout(), EnableMouseCapture)?;
+        }
+        let hook = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            let _ = execute!(
+                std::io::stdout(),
+                DisableBracketedPaste,
+                DisableMouseCapture
+            );
+            hook(info);
+        }));
+    }
     let result: Result<()> = async {
         let mut office = office::Office::new();
         let mut view = Ui {
@@ -169,6 +215,13 @@ async fn main() -> Result<()> {
             ..Ui::default()
         };
         let mut last = SystemTime::now();
+        // Dropped with this block, however it ends: the programs in them end too.
+        let mut terms: Vec<Option<Term>> = Vec::new();
+        if mode == Mode::Live {
+            terms.resize_with(term::WORKERS, || None);
+        }
+        let mut turn = 0;
+        let mut drawn = Instant::now();
         // The folder's own board, and those of the folders agents turn up in.
         let mut boards = vec![board_path];
         loop {
@@ -183,14 +236,119 @@ async fn main() -> Result<()> {
                     continue;
                 }
                 Some(pressed) = async { input.as_mut()?.recv().await } => {
-                    let Event::Key(key) = pressed else { continue };
-                    if key.kind == KeyEventKind::Release {
+                    let key = match pressed {
+                        Event::Key(key) if key.kind != KeyEventKind::Release => key,
+                        Event::Paste(text) => {
+                            if view.typing && let Some(t) = &mut terms[view.desk] {
+                                t.paste(&text);
+                            }
+                            continue;
+                        }
+                        Event::Mouse(m) => {
+                            let Some(screen) = &terminal else { continue };
+                            let areas = ui::layout(screen.size()?.into(), &view, 0, &terms);
+                            let at = Position::new(m.column, m.row);
+                            let pane = areas.terminal.filter(|a| a.contains(at));
+                            match m.kind {
+                                MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
+                                    if let (Some(pane), Some(t)) = (pane, &mut terms[view.desk]) {
+                                        let inner = ui::inside(pane);
+                                        let cell = (
+                                            at.x.saturating_sub(inner.x).min(inner.width.saturating_sub(1)),
+                                            at.y.saturating_sub(inner.y).min(inner.height.saturating_sub(1)),
+                                        );
+                                        t.wheel(m.kind == MouseEventKind::ScrollUp, cell);
+                                    }
+                                    continue;
+                                }
+                                MouseEventKind::Down(MouseButton::Left) => {}
+                                _ => continue,
+                            }
+                            // A click beside a question or message only closes it.
+                            if view.quitting || view.help || view.notice.is_some() {
+                                (view.quitting, view.help, view.notice) = (false, false, None);
+                                continue;
+                            }
+                            view.typing = false;
+                            if pane.is_some() {
+                                work(&mut view, &mut terms, &workplace);
+                                continue;
+                            }
+                            if areas.nav.contains(at) {
+                                let Some(n) = ui::tab_at(areas.nav, view.tab, at.x) else { continue };
+                                KeyEvent::from(KeyCode::Char(n))
+                            } else {
+                                if view.tab != Tab::Office {
+                                    continue;
+                                }
+                                view.inspect = false;
+                                match office.hit(areas.office, &live, view.picked, at) {
+                                    Some(office::Hit::Desk(i)) => {
+                                        view.desk = i;
+                                        work(&mut view, &mut terms, &workplace);
+                                    }
+                                    Some(office::Hit::Person(id)) => {
+                                        let agents = live.agents();
+                                        view.picked = agents.iter().position(|a| a.agent_id == id).unwrap_or(0);
+                                        if let Some(i) = term::owner(&live, id, &term::sessions(&terms)) {
+                                            view.desk = i;
+                                            work(&mut view, &mut terms, &workplace);
+                                        } else {
+                                            // Where the inspector has no room it opens on top.
+                                            view.inspect = areas.inspector.is_none();
+                                        }
+                                    }
+                                    None => {}
+                                }
+                                continue;
+                            }
+                        }
+                        _ => continue,
+                    };
+                    if view.typing && let Some(t) = &mut terms[view.desk] {
+                        if term::leaves(&key) {
+                            view.typing = false;
+                        } else if t.running() {
+                            t.key(&key);
+                        } else if key.code == KeyCode::Enter {
+                            terms[view.desk] = None;
+                            view.typing = false;
+                        }
+                        continue;
+                    }
+                    if std::mem::take(&mut view.quitting) {
+                        if key.code == KeyCode::Char('y') {
+                            return Ok(());
+                        }
+                        continue;
+                    }
+                    view.notice = None;
+                    let quits = key.code == KeyCode::Char('q')
+                        || key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL);
+                    if quits {
+                        if !terms.iter().flatten().any(Term::running) {
+                            return Ok(());
+                        }
+                        view.quitting = true;
                         continue;
                     }
                     let tab = view.tab;
                     match key.code {
-                        KeyCode::Char('q') => return Ok(()),
-                        KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => return Ok(()),
+                        KeyCode::Char('w') if mode == Mode::Live => {
+                            work(&mut view, &mut terms, &workplace);
+                        }
+                        KeyCode::Char('z') if mode == Mode::Live => {
+                            view.zoom = !view.zoom;
+                            if view.zoom && terms[view.desk].is_some() {
+                                work(&mut view, &mut terms, &workplace);
+                            }
+                        }
+                        KeyCode::Left if mode == Mode::Live && tab == Tab::Office => {
+                            view.desk = (view.desk + term::WORKERS - 1) % term::WORKERS;
+                        }
+                        KeyCode::Right if mode == Mode::Live && tab == Tab::Office => {
+                            view.desk = (view.desk + 1) % term::WORKERS;
+                        }
                         KeyCode::Esc => (view.help, view.inspect) = (false, false),
                         KeyCode::Char('?') => view.help = !view.help,
                         KeyCode::Enter => view.inspect = !view.inspect,
@@ -245,6 +403,14 @@ async fn main() -> Result<()> {
                         office.reset();
                     }
                 }
+                (i, bytes) = term::output(&mut terms, &mut turn) => {
+                    if let Some(t) = &mut terms[i] {
+                        t.show(&bytes);
+                    }
+                    if drawn.elapsed() < FRAME {
+                        continue;
+                    }
+                }
                 _ = tick.tick() => {}
             }
             let wall = SystemTime::now();
@@ -259,7 +425,7 @@ async fn main() -> Result<()> {
                     office.reset();
                 }
             }
-            let Some(term) = &mut terminal else { continue };
+            let Some(screen) = &mut terminal else { continue };
             if mode == Mode::Live {
                 for a in live.scene.agents.values() {
                     let board = board::path_for(&state, &a.cwd)?;
@@ -292,19 +458,34 @@ async fn main() -> Result<()> {
             };
             view.picked = view.picked.min(shown.scene.agents.len().saturating_sub(1));
             let tracks = cast.map_or(0, |c| c.tracks.len());
-            let area = ui::areas(term.size()?.into(), view.tab, tracks).office;
-            if matches!(view.tab, Tab::Office | Tab::Replay) {
-                office.render(shown, area, now, view.picked);
+            let areas = ui::layout(screen.size()?.into(), &view, tracks, &terms);
+            terms.iter_mut().flatten().for_each(Term::check);
+            // A hidden terminal keeps the size it had.
+            if let (Some(area), Some(t)) = (areas.terminal, terms.get_mut(view.desk).and_then(Option::as_mut)) {
+                t.resize(ui::inside(area))?;
             }
-            term.draw(|f| {
+            // A replay's people are not the ones at these desks.
+            office.workers = if playback.is_none() { term::sessions(&terms) } else { Vec::new() };
+            office.desk = view.desk;
+            if matches!(view.tab, Tab::Office | Tab::Replay) && !areas.office.is_empty() {
+                office.render(shown, areas.office, now, view.picked);
+            }
+            drawn = Instant::now();
+            screen.draw(|f| {
                 ui::draw(f, &ui::View {
                     model: shown, ui: &view, mode, title: &title, playback, cast, summary, now,
+                    terms: &terms,
                 }, &office)
             })?;
         }
     }
     .await;
     if terminal.is_some() {
+        let _ = execute!(
+            std::io::stdout(),
+            DisableBracketedPaste,
+            DisableMouseCapture
+        );
         ratatui::restore();
     }
     // The channel only closes on its own when the router failed: report why.

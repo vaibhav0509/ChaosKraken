@@ -1,6 +1,6 @@
 //! The Swarm office: our own floor plan, sized to the agents present, where each
 //! character stands for observed state only. Working or waiting: at their desk. Idle
-//! for a while: the lounge. Just used the shared board: standing at the noticeboard.
+//! for a while: the lounge, except swarm's own workers, who keep their desks. Just used the shared board: standing at the noticeboard.
 
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap, HashSet};
@@ -10,7 +10,7 @@ use pixtuoid_core::AgentId;
 use pixtuoid_core::state::{ActivityState, AgentSlot, ToolKind};
 use pixtuoid_scene::theme::{ALL_THEMES, theme_by_name};
 use ratatui::buffer::Buffer;
-use ratatui::layout::Rect;
+use ratatui::layout::{Position, Rect};
 use ratatui::style::{Modifier, Style};
 
 use crate::art::{self, Canvas, Look, Pose, Px, WOOD, WOOD_DARK, WOOD_LIT, hex, mix, noise, px};
@@ -67,16 +67,17 @@ impl Plan {
         }
         let want = agents.max(2) as i32;
         let hall = w >= 80 && h >= 60;
+        let low = if hall { 0 } else { 14 }; // a narrow room has its sofa below the desks
         let wall = if hall { (h * 2 / 9).clamp(12, 20) } else { 8 };
         let top = wall - if hall { 3 } else { 4 };
         let side = if hall { 32 } else { 0 };
-        let rows = if hall { ((h - top) / 26).max(1) } else { 1 };
-        let mut cols = if hall { 2 } else { 4 };
+        let rows = ((h - top - low) / 26).max(1);
+        let mut cols = if hall || rows > 1 { 2 } else { 4 };
         while cols * rows < want && (cols + 1) * 18 + side <= w {
             cols += 1;
         }
         let pitch = ((w - side) / cols).min(if hall { 34 } else { 44 });
-        let row_pitch = ((h - top) / rows).min(33);
+        let row_pitch = ((h - top - low) / rows).min(33);
         let mut places = (0..rows)
             .flat_map(|r| (0..cols).map(move |c| (c * pitch + pitch / 2 + 1, top + r * row_pitch)));
         let desks: Vec<Spot> = places.by_ref().take(want as usize).collect();
@@ -128,6 +129,12 @@ impl Plan {
             idle,
             queue: if bw >= 30 { 3 } else { 2 },
         })
+    }
+
+    /// All of a desk and its chair: x, y, width, height.
+    fn workstation(&self, i: usize) -> (i32, i32, i32, i32) {
+        let ((x, y), w) = (self.desks[i], self.desk_w + 2);
+        (x - w / 2, y - 1, w, DESK_FEET + 4)
     }
 
     fn feet(&self, goal: Goal) -> Spot {
@@ -283,6 +290,14 @@ struct Drawn {
     feet: i32,
 }
 
+/// Something in the office that can be clicked.
+#[derive(Debug, PartialEq)]
+pub enum Hit {
+    Person(AgentId),
+    /// One of the desks swarm runs a session at.
+    Desk(usize),
+}
+
 /// A name and activity, placed in terminal cells.
 pub struct Label {
     pub id: AgentId,
@@ -297,6 +312,11 @@ pub struct Office {
     news: HashMap<AgentId, String>,
     /// `m`: no decorative loops, and people are simply where they should be.
     pub still: bool,
+    /// The sessions swarm runs itself, one for each of the first desks. Empty when it
+    /// cannot run any (demo, replay).
+    pub workers: Vec<Option<String>>,
+    /// Which of those desks is chosen.
+    pub desk: usize,
     plan: Option<Plan>,
     built_for: (u16, u16, usize),
     people: HashMap<AgentId, Walker>,
@@ -329,6 +349,8 @@ impl Office {
                 .unwrap_or(0),
             news: HashMap::new(),
             still: false,
+            workers: Vec::new(),
+            desk: 0,
             plan: None,
             built_for: (0, 0, 0),
             people: HashMap::new(),
@@ -353,6 +375,8 @@ impl Office {
         *self = Self {
             theme: self.theme,
             still: self.still,
+            workers: std::mem::take(&mut self.workers),
+            desk: self.desk,
             ..Self::new()
         };
     }
@@ -362,7 +386,9 @@ impl Office {
         let area = room(area);
         let agents = model.agents();
         // Desks come in pairs, so the room does not change shape with every arrival.
-        let places = agents.len().next_multiple_of(2);
+        let kept = self.workers.len();
+        let own = agents.iter().filter(|a| self.own_desk(a).is_some()).count();
+        let places = (kept + agents.len() - own).next_multiple_of(2);
         let size = (area.width, area.height, places);
         if self.built_for != size {
             self.built_for = size;
@@ -378,6 +404,15 @@ impl Office {
         let selected = agents.get(picked).map(|a| a.agent_id);
         self.frame = Some(self.paint_room(&plan, model, &agents, now, selected));
         self.plan = Some(plan);
+    }
+
+    /// The desk kept for a session swarm runs. Its subagents sit with everyone else.
+    fn own_desk(&self, a: &AgentSlot) -> Option<usize> {
+        let mine = |s: &Option<String>| s.as_deref() == Some(&*a.session_id);
+        self.workers
+            .iter()
+            .position(mine)
+            .filter(|_| a.parent_id.is_none())
     }
 
     fn walk(&mut self, plan: &Plan, model: &Model, agents: &[&AgentSlot], now: SystemTime) {
@@ -419,9 +454,13 @@ impl Office {
                 (0..n).map(goal).find(|g| taken.iter().all(|t| t.2 != *g))
             };
             let mine = self.people.get(&a.agent_id);
-            let desk = mine
-                .and_then(|w| w.desk)
-                .or_else(|| (0..plan.desks.len()).find(|i| taken.iter().all(|t| t.1 != Some(*i))));
+            let own = self.own_desk(a);
+            let kept = self.workers.len();
+            let desk = own
+                .or_else(|| mine.and_then(|w| w.desk).filter(|i| *i >= kept))
+                .or_else(|| {
+                    (kept..plan.desks.len()).find(|i| taken.iter().all(|t| t.1 != Some(*i)))
+                });
             let Some(seat) = desk else {
                 self.unseated += 1;
                 continue;
@@ -441,7 +480,8 @@ impl Office {
                     .unwrap_or(Goal::Desk(seat))
             } else if let Some(side) = meets {
                 Goal::Table(side)
-            } else if word == "IDLE" && since(a.state_started_at) > SETTLE {
+            // Swarm's own workers stay put: their desk is where you reach them.
+            } else if own.is_none() && word == "IDLE" && since(a.state_started_at) > SETTLE {
                 current
                     .filter(|g| matches!(g, Goal::Idle(_)))
                     .or_else(|| free(plan.idle.len(), Goal::Idle))
@@ -479,6 +519,7 @@ impl Office {
                     blocked: 0.0,
                 }
             });
+            w.desk = Some(seat);
             if w.goal != goal {
                 w.goal = goal;
                 w.path = plan.route(w.feet(), plan.feet(goal), &standing());
@@ -584,6 +625,15 @@ impl Office {
                 _ => (screen_light(i), 0.08),
             };
             c.glow((x, y + 13), (plan.desk_w * 3 / 4 + 2, 14), color, strength);
+        }
+
+        if self.desk < self.workers.len() {
+            let (x, y, w, h) = plan.workstation(self.desk);
+            let ink = px(p.accent);
+            c.rect(x, y, w, 1, ink);
+            c.rect(x, y + h - 1, w, 1, ink);
+            c.rect(x, y, 1, h, ink);
+            c.rect(x + w - 1, y, 1, h, ink);
         }
 
         // Back to front by where each thing touches the floor.
@@ -756,10 +806,76 @@ impl Office {
         placed
     }
 
+    /// What was clicked, by the last picture drawn.
+    pub fn hit(&self, area: Rect, model: &Model, picked: usize, at: Position) -> Option<Hit> {
+        let labels = self.labels(area, model, picked);
+        if let Some(l) = labels.iter().find(|l| l.area.contains(at)) {
+            return Some(Hit::Person(l.id));
+        }
+        let room = room(area);
+        if !room.contains(at) {
+            return None;
+        }
+        let (x, y) = (i32::from(at.x - room.x), i32::from(at.y - room.y) * 2);
+        let on = |d: &&Drawn| (x - d.x).abs() <= 5 && y + 1 >= d.top && y <= d.feet;
+        if let Some(d) = self.drawn.iter().rev().find(on) {
+            return Some(Hit::Person(d.id));
+        }
+        let plan = self.plan.as_ref()?;
+        (0..self.workers.len().min(plan.desks.len()))
+            .find(|i| {
+                let (dx, dy, w, h) = plan.workstation(*i);
+                // The sign under a free desk belongs to it.
+                (dx..dx + w).contains(&x) && (dy - 1..dy + h + 3).contains(&y)
+            })
+            .map(Hit::Desk)
+    }
+
+    /// Numbers on the desks swarm runs, and an invitation at the free ones.
+    fn paint_desks(&self, area: Rect, buf: &mut Buffer, p: Palette, labels: &[Label]) {
+        let Some(plan) = self.plan.as_ref() else {
+            return;
+        };
+        for (i, session) in self.workers.iter().enumerate().take(plan.desks.len()) {
+            let (x, y, w, _) = plan.workstation(i);
+            let mut sign = |text: &str, x: i32, y: i32, style: Style| {
+                let width = text.chars().count() as u16;
+                let rect = Rect::new(area.x + x.max(0) as u16, area.y + y as u16, width, 1);
+                if area.contains(rect.as_position())
+                    && rect.right() <= area.right()
+                    && labels.iter().all(|l| !l.area.intersects(rect))
+                {
+                    buf.set_string(rect.x, rect.y, text, style.bg(p.deep));
+                }
+            };
+            let ink = if i == self.desk {
+                p.accent
+            } else {
+                p.secondary
+            };
+            sign(
+                &format!(" {} ", i + 1),
+                x,
+                (y + 1) / 2,
+                Style::new().fg(ink),
+            );
+            if session.is_none() {
+                let text = if w > 20 {
+                    " + Start Claude "
+                } else {
+                    " + Start "
+                };
+                let middle = x + (w - text.len() as i32) / 2;
+                sign(text, middle, (y + DESK_FEET + 5) / 2, Style::new().fg(ink));
+            }
+        }
+    }
+
     pub fn paint_labels(&self, area: Rect, buf: &mut Buffer, model: &Model, picked: usize) {
         let p = self.palette();
         let labels = self.labels(area, model, picked);
         self.paint_zones(room(area), buf, p, &labels);
+        self.paint_desks(room(area), buf, p, &labels);
         let selected = model.agents().get(picked).map(|a| a.agent_id);
         for label in labels {
             let Some(a) = model.scene.agents.get(&label.id) else {
@@ -834,6 +950,11 @@ impl Office {
     #[cfg(test)]
     pub fn pixels(&self) -> Vec<Px> {
         self.frame.as_ref().map_or_else(Vec::new, |f| f.px.clone())
+    }
+
+    #[cfg(test)]
+    pub fn seat(&self, id: AgentId) -> Option<usize> {
+        self.people.get(&id)?.desk
     }
 
     /// How many people are in the picture.

@@ -45,6 +45,12 @@ Claude Code sends one kind of notification for several things. Only messages abo
 
 The floor plan is computed from the terminal size. Characters find routes around furniture, give way to each other, and squeeze past after 1.5 s so nobody stays stuck. Small terminals lose the meeting table first, then the second row of desks.
 
+## Terminals
+
+`term.rs` runs up to four `claude` processes, each in its own pseudo-terminal. A thread per session reads its output into a bounded queue, so hidden sessions keep running and a flood waits instead of filling memory. The output is parsed into a screen in memory and drawn from there: escape sequences never reach your terminal, and clipboard or title requests are ignored.
+
+Swarm picks the session id and passes it as `--session-id`. Claude's hooks report the same id, which is the only thing that ties a character to a desk. Terminal content has no path to the event log.
+
 ## Measured cost
 
 macOS 27.3, Apple M5 Pro, release build, isolated live run, one 4-second sample each:
