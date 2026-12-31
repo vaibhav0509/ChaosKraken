@@ -1,0 +1,767 @@
+use std::time::Duration;
+
+use ratatui::Terminal;
+use ratatui::backend::TestBackend;
+use tokio::io::AsyncWriteExt;
+
+use pixtuoid_core::SceneState;
+
+use super::*;
+
+fn hook(source: &str, session: &str, cwd: &str, name: &str) -> String {
+    serde_json::json!({
+        "_pixtuoid_source": source,
+        "hook_event_name": name,
+        "session_id": session,
+        "transcript_path": format!("/p/{session}.jsonl"),
+        "cwd": cwd,
+        "tool_name": "Bash",
+        "tool_use_id": "t1",
+        "tool_input": {"command": "echo SECRET"}
+    })
+    .to_string()
+        + "\n"
+}
+
+const NOW: std::time::Duration = Duration::from_secs(42);
+
+fn screen(model: &Model, tab: Tab, size: (u16, u16), office: &office::Office) -> String {
+    let playback = (tab == Tab::Replay).then_some(ui::Playback {
+        clock: NOW,
+        total: NOW * 2,
+        speed: 1.0,
+        paused: false,
+    });
+    let story = Player::new(demo::ROOT.into(), demo::script(), model.started);
+    let ui = Ui {
+        tab,
+        ..Ui::default()
+    };
+    let mut term = Terminal::new(TestBackend::new(size.0, size.1)).unwrap();
+    term.draw(|f| {
+        ui::draw(
+            f,
+            &ui::View {
+                model,
+                ui: &ui,
+                mode: Mode::Live,
+                title: "repo",
+                playback,
+                cast: Some(&story.cast),
+                summary: false,
+                now: model.started + NOW,
+            },
+            office,
+        )
+    })
+    .unwrap();
+    term.backend().to_string()
+}
+
+/// Sends real hook lines through the socket into an `App`, then checks screen and log.
+#[tokio::test]
+async fn two_providers_show_and_log_holds_only_in_scope_metadata() {
+    // Short /tmp path: Unix socket paths are length limited.
+    let dir = tempfile::Builder::new().tempdir_in("/tmp").unwrap();
+    let socket = dir.path().join("h.sock");
+    let (owner, mut owner_rx) = listen(socket.clone());
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    // The second listener subscribes, as swarm does beside a running Pixtuoid.
+    let (subscriber, mut rx) = listen(socket.clone());
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    let lines = [
+        hook("claude-code", "a", "/repo/one", "SessionStart"),
+        hook("claude-code", "a", "/repo/one", "PreToolUse"),
+        hook("codex", "b", "/repo/two", "SessionStart"),
+        hook("claude-code", "w", "/work/private", "SessionStart"),
+        hook("claude-code", "x", "/repo/../work", "SessionStart"),
+    ];
+    for line in lines {
+        let mut s = tokio::net::UnixStream::connect(&socket).await.unwrap();
+        s.write_all(line.as_bytes()).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    let log = record::Log::open(dir.path(), "/repo".as_ref()).unwrap();
+    // A second window on the same folder sees everything and writes nothing.
+    let second = record::Log::open(dir.path(), "/repo".as_ref()).unwrap();
+    let mut other = Model::new("/repo".into(), SystemTime::now());
+    let mut model = Model::new("/repo".into(), SystemTime::now());
+    while let Ok(Some((t, ev))) = tokio::time::timeout(Duration::from_millis(300), rx.recv()).await
+    {
+        take(&mut model, &log, t, ev.clone()).unwrap();
+        take(&mut other, &second, t, ev).unwrap();
+    }
+    assert!(owner_rx.try_recv().is_ok(), "owner keeps receiving too");
+
+    let office = office::Office::new();
+    let shown = screen(&model, Tab::Mission, (140, 40), &office);
+    assert!(
+        ["Claude", "Codex", "one", "two"]
+            .iter()
+            .all(|w| shown.contains(w)),
+        "{shown}"
+    );
+    assert!(shown.contains("Running command"), "{shown}");
+
+    let logged = record::read(dir.path());
+    assert_eq!(logged.matches("session.started").count(), 2, "{logged}");
+    assert!(
+        logged.contains("tool.started") && logged.contains(r#""tool":"Bash""#),
+        "{logged}"
+    );
+    assert!(
+        !logged.contains("SECRET")
+            && !logged.contains(r#""session":"w""#)
+            && !logged.contains(r#""session":"x""#),
+        "{logged}"
+    );
+    assert!(!format!("{:?}", model.history).contains("SECRET"));
+    assert_eq!(model.scene.agents.len(), 2, "{shown}");
+
+    // What was logged plays back to the same agents, for this folder only.
+    let none = serde_json::json!({});
+    let recorded = replay::load(&logged, "/repo", &none);
+    let mut player = Player::new("/repo".into(), recorded, SystemTime::now());
+    player.seek(player.total);
+    let ids = |s: &SceneState| s.agents.keys().copied().collect::<Vec<_>>();
+    assert_eq!(ids(&player.model.scene), ids(&model.scene));
+    assert!(replay::load(&logged, "/elsewhere", &none).is_empty());
+    owner.abort();
+    subscriber.abort();
+}
+
+fn states(model: &Model) -> Vec<(String, &'static str, u32)> {
+    model
+        .agents()
+        .iter()
+        .map(|a| (model.name(a), model.activity(a), a.tool_call_count))
+        .collect()
+}
+
+/// The story reaches each phase, and seeking back and forth gives the same state.
+#[test]
+fn demo_story_is_deterministic_and_seekable() {
+    let start = SystemTime::now();
+    let mut player = Player::new(demo::ROOT.into(), demo::script(), start);
+    let at = Duration::from_secs;
+
+    player.seek(at(54));
+    let blocked = states(&player.model);
+    let waiting: Vec<_> = blocked.iter().filter(|a| a.1 == "Needs approval").collect();
+    assert_eq!(
+        (waiting.len(), waiting[0].0.as_str()),
+        (1, "Codex"),
+        "{blocked:?}"
+    );
+    assert_eq!(player.model.board["tasks"][0]["owner"], "Codex");
+
+    let tools: Vec<_> = player
+        .model
+        .history
+        .iter()
+        .filter_map(|e| e.tool.as_deref())
+        .collect();
+    assert!(
+        tools.contains(&"Read") && tools.contains(&"Bash"),
+        "{tools:?}"
+    );
+
+    player.seek(demo::SUMMARY_AT);
+    let end = states(&player.model);
+    assert_eq!(end.len(), 4, "{end:?}");
+    assert!(end.iter().all(|a| a.1 == "Idle"), "{end:?}");
+    let done = player.model.board["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|t| t["done"] == true)
+        .count();
+    assert_eq!(done, 4);
+
+    player.seek(at(54));
+    assert_eq!(states(&player.model), blocked);
+}
+
+/// A call still running counts as busy time.
+#[test]
+fn busy_time_includes_the_running_call() {
+    let mut player = Player::new(demo::ROOT.into(), demo::script(), SystemTime::now());
+    player.seek(Duration::from_millis(6000));
+    let claude = player.model.agents()[0];
+    let busy = model::busy(claude, player.now());
+    assert!(
+        busy > Duration::from_millis(claude.running_ms) && busy <= Duration::from_secs(1),
+        "{busy:?}"
+    );
+}
+
+/// A board written to disk replays to the same owners and ids.
+#[test]
+fn replay_rebuilds_the_board_from_its_timestamps() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("b.json");
+    let call = |tool: &str, args: serde_json::Value| board::call(&path, tool, &args).unwrap();
+    call(
+        "publish_notice",
+        serde_json::json!({"agent": "a", "text": "hi"}),
+    );
+    call("add_task", serde_json::json!({"agent": "a", "text": "one"}));
+    call(
+        "claim_task",
+        serde_json::json!({"agent": "b", "task_id": 2}),
+    );
+    call(
+        "complete_task",
+        serde_json::json!({"agent": "b", "task_id": 2}),
+    );
+    let log = r#"{"root":"/r","ts":1,"type":"session.started","agent":"7","provider":"codex","session":"s","folder":"/r"}"#;
+    let mut player = Player::new(
+        "/r".into(),
+        replay::load(log, "/r", &board::read(&path)),
+        SystemTime::now(),
+    );
+    player.seek(player.total);
+    let task = &player.model.board["tasks"][0];
+    assert_eq!(
+        (&task["id"], &task["owner"], &task["done"]),
+        (&2.into(), &"b".into(), &true.into())
+    );
+}
+
+/// Every view draws at every size, with agents and without, and the theme key recolours.
+#[test]
+fn all_views_fit_every_size_and_follow_the_theme() {
+    let start = SystemTime::now();
+    let mut player = Player::new(demo::ROOT.into(), demo::script(), start);
+    let mut office = office::Office::new();
+    player.seek(Duration::from_secs(45));
+    let empty = Model::new("/repo".into(), start);
+    let sizes = [
+        (20, 5),
+        (60, 18),
+        (80, 24),
+        (100, 30),
+        (120, 40),
+        (160, 50),
+        (200, 60),
+        (213, 55),
+        (300, 80),
+    ];
+    for size in sizes {
+        for tab in Tab::ALL {
+            let area = ui::areas(ratatui::layout::Rect::new(0, 0, size.0, size.1), tab, 4).office;
+            let now = player.now();
+            office.render(&player.model, area, now, 0);
+            screen(&player.model, tab, size, &office);
+            screen(&empty, tab, size, &office);
+        }
+    }
+    let medium = ui::areas(ratatui::layout::Rect::new(0, 0, 100, 30), Tab::Office, 4).office;
+    office.render(&player.model, medium, player.model.started, 0);
+    assert!(office.drawn(), "{medium:?}");
+    let small = ui::areas(ratatui::layout::Rect::new(0, 0, 80, 24), Tab::Office, 4).office;
+    let now = player.now();
+    office.render(&player.model, small, now, 0);
+    let shown = screen(&player.model, Tab::Office, (80, 24), &office);
+    assert!(
+        shown.contains("enlarge the terminal") && shown.contains("Codex"),
+        "{shown}"
+    );
+    let area = ui::areas(ratatui::layout::Rect::new(0, 0, 160, 50), Tab::Office, 4).office;
+    // Let the characters walk in.
+    for tenth in 400..=520 {
+        player.seek(Duration::from_millis(tenth * 100));
+        let now = player.now();
+        office.render(&player.model, area, now, 0);
+    }
+    let shown = screen(&player.model, Tab::Office, (160, 50), &office);
+    for want in [
+        '▀'.to_string(),
+        "SHARED BOARD".into(),
+        "EVENTS".into(),
+        "Codex".into(),
+    ] {
+        assert!(shown.contains(&want), "{want}: {shown}");
+    }
+    assert!(screen(&player.model, Tab::Board, (120, 40), &office).contains("IN PROGRESS · 2"));
+    assert!(screen(&player.model, Tab::Collaboration, (120, 40), &office).contains("SHARED BOARD"));
+    assert!(
+        screen(&empty, Tab::Collaboration, (120, 40), &office)
+            .contains("No collaboration observed yet")
+    );
+    if let Ok(dir) = std::env::var("SWARM_SNAPSHOT") {
+        for (i, tab) in Tab::ALL.into_iter().enumerate() {
+            std::fs::write(
+                format!("{dir}/view{i}.txt"),
+                screen(&player.model, tab, (160, 50), &office),
+            )
+            .unwrap();
+        }
+    }
+    let ours = office.pixels();
+    office.next_theme();
+    let now = player.now();
+    office.render(&player.model, area, now, 0);
+    assert_ne!(office.pixels(), ours);
+}
+
+/// Through the whole demo, at every supported size: everyone is in the picture, each
+/// name touches its own character's column, stays in the room and covers no other name.
+#[test]
+fn labels_stay_on_their_characters() {
+    use ratatui::layout::Rect;
+    for (w, h) in [(100, 30), (120, 40), (160, 50), (213, 55), (300, 80)] {
+        let mut player = Player::new(demo::ROOT.into(), demo::script(), SystemTime::now());
+        let mut office = office::Office::new();
+        let area = ui::areas(Rect::new(0, 0, w, h), Tab::Office, 4).office;
+        let (mut frames, mut named) = (0, 0);
+        for tick in 16..430u64 {
+            player.seek(Duration::from_millis(tick * 200));
+            office.render(&player.model, area, player.now(), 1);
+            let count = player.model.scene.agents.len();
+            assert_eq!(office.present(), count, "{w}x{h} at {tick}");
+            let columns = office.columns(area);
+            let inside = |x: &u16| (3..=area.right() - 4).contains(x);
+            assert!(
+                columns.values().all(inside),
+                "{w}x{h} at {tick}: {columns:?}"
+            );
+            let labels = office.labels(area, &player.model, 1);
+            frames += count;
+            named += labels.len();
+            for (i, l) in labels.iter().enumerate() {
+                let r = l.area;
+                let x = columns[&l.id];
+                assert!(
+                    x + 8 >= r.x && x <= r.right() + 8 && area.union(r) == area,
+                    "{w}x{h} at {tick}: {r:?} for column {x}"
+                );
+                assert!(
+                    labels[i + 1..].iter().all(|o| !o.area.intersects(r)),
+                    "{w}x{h} at {tick}"
+                );
+            }
+        }
+        // A name may give way for a moment when two people pass, not more.
+        assert!(named * 100 >= frames * 99, "{w}x{h}: {named} of {frames}");
+    }
+}
+
+#[test]
+fn only_one_agent_wins_a_claim() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("b.json");
+    let call = |tool: &str, args: serde_json::Value| board::call(&path, tool, &args);
+    call(
+        "add_task",
+        serde_json::json!({"agent": "a", "text": "ship\u{1b}[2J"}),
+    )
+    .unwrap();
+    let wins = std::thread::scope(|s| {
+        let claims: Vec<_> = (0..8)
+            .map(|i| {
+                s.spawn(move || {
+                    call(
+                        "claim_task",
+                        serde_json::json!({"agent": format!("w{i}"), "task_id": 1}),
+                    )
+                })
+            })
+            .collect();
+        claims
+            .into_iter()
+            .filter_map(|c| c.join().unwrap().ok())
+            .count()
+    });
+    assert_eq!(wins, 1);
+    let listed = call("list_board", serde_json::Value::Null).unwrap();
+    assert!(
+        listed.contains("ship[2J") && !listed.contains("\\u001b"),
+        "{listed}"
+    );
+    assert!(
+        call(
+            "complete_task",
+            serde_json::json!({"agent": "nobody", "task_id": 1})
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn mcp_answers_requests_and_ignores_notifications() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("b.json");
+    let ask = |m: serde_json::Value| mcp::handle(&path, &m);
+    assert!(ask(serde_json::json!({"method": "notifications/initialized"})).is_none());
+    let listed = ask(serde_json::json!({"id": 1, "method": "tools/list"})).unwrap();
+    assert_eq!(listed["result"]["tools"].as_array().unwrap().len(), 5);
+    let posted = ask(serde_json::json!({"id": 2, "method": "tools/call",
+        "params": {"name": "publish_notice", "arguments": {"agent": "a", "text": "hi"}}}))
+    .unwrap();
+    assert_eq!(posted["result"]["isError"], false);
+    assert_eq!(board::read(&path)["notices"][0]["text"], "hi");
+}
+
+/// Real subagents spend most of their time between calls: not idle, and not claimed to work.
+#[test]
+fn an_agent_between_calls_is_active_until_that_lasts() {
+    let line = |ts: u64, kind: &str, more: serde_json::Value| {
+        let mut l = serde_json::json!({"ts": ts, "type": kind, "agent": "7", "root": "/r",
+            "provider": "claude-code", "session": "s", "folder": "/r"});
+        l.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        l.to_string()
+    };
+    let none = serde_json::json!({});
+    let log = [
+        line(1000, "session.started", none.clone()),
+        line(1500, "tool.started", serde_json::json!({"tool": "Read"})),
+        line(1600, "tool.completed", none.clone()),
+    ]
+    .join("\n");
+    let mut p = Player::new(
+        "/r".into(),
+        replay::load(&log, "/r", &none),
+        SystemTime::now(),
+    );
+    p.seek(p.total);
+    let ended = p.now();
+    let mut at = |secs| {
+        p.model.now = ended + Duration::from_secs(secs);
+        p.model.reducer.tick(&mut p.model.scene, p.model.now);
+        let a = p.model.agents()[0];
+        (p.model.activity(a), p.model.status(a).1)
+    };
+    assert_eq!(at(10), ("Between calls", "ACTIVE"));
+    assert_eq!(at(30), ("Idle", "IDLE"));
+}
+
+/// Two subagents sign the board with names of their own: each gets its name, and only one
+/// card, when the times prove it. When they do not, nobody is guessed.
+#[test]
+fn board_names_are_matched_to_agents_only_when_certain() {
+    let start = SystemTime::now();
+    let play = |calls: [(u64, u64); 2]| {
+        let base = 1_800_000_000_000u64;
+        let mut lines = Vec::new();
+        for (id, (from, to)) in ["7", "8"].iter().zip(calls) {
+            for (ts, kind) in [
+                (0, "session.started"),
+                (from, "tool.started"),
+                (to, "tool.completed"),
+            ] {
+                lines.push(
+                    serde_json::json!({"ts": base + ts, "type": kind, "agent": id,
+                    "root": "/r", "provider": "claude-code", "session": id, "folder": "/r",
+                    "tool": "mcp__swarm__publish_notice"})
+                    .to_string(),
+                );
+            }
+        }
+        let notice =
+            |by: &str, at: u64| serde_json::json!({"by": by, "text": "x", "at": base + at});
+        let board = serde_json::json!({"next": 3, "tasks": [],
+            "notices": [notice("keys", 150), notice("replay", 550)]});
+        let mut p = Player::new(
+            "/r".into(),
+            replay::load(&lines.join("\n"), "/r", &board),
+            start,
+        );
+        p.seek(p.total);
+        let model = &p.model;
+        let names: Vec<_> = model.agents().iter().map(|a| model.name(a)).collect();
+        names
+    };
+    assert_eq!(play([(100, 200), (500, 600)]), ["keys", "replay"]);
+    assert_eq!(play([(100, 600), (110, 610)]), ["Claude", "Claude 2"]);
+}
+
+/// Two windows recording one agent, and an agent already at work when recording began.
+#[test]
+fn replay_counts_shared_agents_once_and_starts_late_ones() {
+    let line = |root: &str, ts: u64| {
+        serde_json::json!({"ts": ts, "type": "tool.started", "agent": "7", "root": root,
+            "provider": "claude-code", "session": "s", "folder": "/r/a", "tool": "Read"})
+        .to_string()
+    };
+    let log = [line("/", 1000), line("/r", 1001)].join("\n");
+    let none = serde_json::json!({});
+    for root in ["/", "/r"] {
+        let mut p = Player::new(
+            root.into(),
+            replay::load(&log, root, &none),
+            SystemTime::now(),
+        );
+        p.seek(p.total);
+        let agents = p.model.agents();
+        assert_eq!((agents.len(), agents[0].tool_call_count), (1, 1), "{root}");
+    }
+}
+
+/// Every moment of the demo is the same whether reached by playing, jumping or going back.
+#[test]
+fn seeking_rebuilds_the_same_state_from_any_direction() {
+    let start = SystemTime::now();
+    let new = || Player::new(demo::ROOT.into(), demo::script(), start);
+    let seen = |p: &Player| {
+        let m = &p.model;
+        let people: Vec<_> = m
+            .people
+            .iter()
+            .map(|p| (p.name.clone(), p.slot, p.calls))
+            .collect();
+        (states(m), people, m.board.clone(), m.history.len())
+    };
+    let (mut played, mut back) = (new(), new());
+    back.seek(back.total);
+    let mut forward = Vec::new();
+    for _ in 0..88 {
+        played.advance(Duration::from_secs(1));
+        forward.push((played.clock, seen(&played)));
+    }
+    for (clock, was) in forward.iter().rev() {
+        back.seek(*clock);
+        assert_eq!(&seen(&back), was, "at {clock:?}");
+    }
+    // Jumping lands on events, both ways, and ends at the ends.
+    let mut p = new();
+    p.jump(true);
+    assert_eq!(p.clock, Duration::from_millis(600));
+    p.seek(Duration::from_secs(30));
+    p.jump(false);
+    assert_eq!(p.clock, Duration::from_secs(28));
+    p.seek(p.total);
+    p.jump(true);
+    assert_eq!(p.clock, p.total);
+}
+
+/// Colour and name belong to the session, and a recording keeps them.
+#[test]
+fn sessions_of_one_provider_look_different_and_replay_the_same() {
+    let mut p = Player::new(demo::ROOT.into(), demo::script(), SystemTime::now());
+    p.seek(p.total);
+    let slots: std::collections::HashSet<_> = p.model.people.iter().map(|p| p.slot).collect();
+    assert_eq!(slots.len(), 4);
+    let line = |ts: u64, agent: &str, look: u64, name: &str| {
+        serde_json::json!({"ts": ts, "type": "tool.started", "agent": agent, "root": "/r", "tool": "Read",
+            "provider": "claude-code", "session": agent, "folder": "/r", "name": name, "look": look})
+        .to_string()
+    };
+    let log = [line(1, "7", 5, "Claude 3"), line(2, "8", 0, "Claude")].join("\n");
+    let lines = replay::load(&log, "/r", &serde_json::json!({}));
+    let p = Player::new("/r".into(), lines, SystemTime::now());
+    let kept: Vec<_> = p
+        .cast
+        .tracks
+        .iter()
+        .map(|t| (t.person.name.as_str(), t.person.slot))
+        .collect();
+    assert_eq!(kept, [("Claude 3", 5), ("Claude", 0)]);
+}
+
+fn notification(message: &str) -> serde_json::Value {
+    serde_json::json!({"_pixtuoid_source": "claude-code", "hook_event_name": "Notification",
+        "session_id": "a", "transcript_path": "/p/a.jsonl", "cwd": "/repo", "message": message})
+}
+
+/// Only a notification about an approval is one, and an answered one is over in a replay too.
+#[test]
+fn notifications_are_not_all_approvals() {
+    use pixtuoid_core::source::decoder::decode_hook_payload;
+    let start = SystemTime::now();
+    let mut m = Model::new("/repo".into(), start);
+    let mut send = |v: serde_json::Value, secs| {
+        let now = start + Duration::from_secs(secs);
+        let lines: Vec<_> = decode_hook_payload(v)
+            .unwrap()
+            .into_iter()
+            .filter_map(|e| m.take(Transport::Hook, e, now))
+            .collect();
+        m.tick(now);
+        (m.activity(m.agents()[0]), lines)
+    };
+    let begin = serde_json::from_str(&hook("claude-code", "a", "/repo", "SessionStart")).unwrap();
+    assert_eq!(send(begin, 0).0, "Idle");
+    let (now, lines) = send(notification("Claude Code login successful"), 1);
+    assert_eq!((now, lines.len()), ("Idle", 0));
+    let (now, lines) = send(notification("Claude is waiting for your input"), 2);
+    assert_eq!((now, lines.len()), ("Awaiting your input", 1));
+    assert!(!lines[0].to_string().contains("waiting for"), "{lines:?}");
+    let (now, lines) = send(notification("Claude needs your permission to use Bash"), 3);
+    assert_eq!((now, lines.len()), ("Needs approval", 1));
+    assert!(!lines[0].to_string().contains("permission"), "{lines:?}");
+
+    let line = |ts: u64, kind: &str| {
+        serde_json::json!({"ts": ts, "type": kind, "agent": "7", "root": "/r", "tool": "Bash",
+            "provider": "codex", "session": "s", "folder": "/r"})
+        .to_string()
+    };
+    let log = [
+        line(1, "session.started"),
+        line(2, "approval.requested"),
+        line(900, "approval.resolved"),
+    ];
+    let lines = replay::load(&log.join("\n"), "/r", &serde_json::json!({}));
+    let mut p = Player::new("/r".into(), lines, start);
+    p.seek(Duration::from_millis(500));
+    assert_eq!(p.model.activity(p.model.agents()[0]), "Needs approval");
+    p.seek(p.total);
+    assert_ne!(p.model.activity(p.model.agents()[0]), "Needs approval");
+}
+
+#[test]
+fn a_board_never_loses_open_tasks_or_overwrites_what_it_cannot_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("b.json");
+    let add = || {
+        board::call(
+            &path,
+            "add_task",
+            &serde_json::json!({"agent": "a", "text": "x"}),
+        )
+    };
+    let tasks: Vec<_> = (1..=200)
+        .map(|id| {
+            serde_json::json!({"id": id, "title": "t", "added_by": "a", "owner": "a",
+            "done": id == 90, "at": 1})
+        })
+        .collect();
+    let full = serde_json::json!({"next": 201, "notices": [], "tasks": tasks});
+    std::fs::write(&path, full.to_string()).unwrap();
+    add().unwrap();
+    let ids: Vec<_> = board::read(&path)["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["id"].as_u64().unwrap())
+        .collect();
+    assert!(ids.contains(&1) && !ids.contains(&90) && ids.contains(&201));
+    assert!(add().unwrap_err().to_string().contains("unfinished"));
+
+    std::fs::write(&path, "{ half a fi").unwrap();
+    assert!(add().is_err());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "{ half a fi");
+}
+
+/// Nobody walks through anybody for long, and everybody arrives.
+#[test]
+fn people_walk_around_each_other_and_arrive() {
+    for (w, h) in [(100, 30), (120, 40), (160, 50), (213, 55)] {
+        let mut player = Player::new(demo::ROOT.into(), demo::script(), SystemTime::now());
+        let mut office = office::Office::new();
+        let area = ui::areas(ratatui::layout::Rect::new(0, 0, w, h), Tab::Office, 4).office;
+        // Where each walker was when last seen to have got anywhere.
+        let mut walking: std::collections::HashMap<_, ((i32, i32), u64)> = Default::default();
+        let (mut overlaps, mut frames) = (0, 0);
+        for tick in 0..1280u64 {
+            player.seek(Duration::from_millis(tick * 66));
+            office.render(&player.model, area, player.now(), 0);
+            let up = office.standing();
+            walking.retain(|id, _| up.iter().any(|u| u.0 == *id));
+            for (i, (id, a, there)) in up.iter().enumerate() {
+                let (from, since) = walking.entry(*id).or_insert((*a, tick));
+                if *there || (a.0 - from.0).abs() + (a.1 - from.1).abs() > 6 {
+                    (*from, *since) = (*a, tick);
+                }
+                // 15 frames a second: 4 s.
+                assert!(tick - *since < 60, "{w}x{h}: stuck at {a:?}, tick {tick}");
+                for (_, b, _) in &up[i + 1..] {
+                    frames += 1;
+                    let apart = (a.0 - b.0).abs() >= 6 || (a.1 - b.1).abs() >= 3;
+                    overlaps += u32::from(!apart && a.0 > 0 && b.0 > 0);
+                }
+            }
+        }
+        // The smallest office has no room to step aside in.
+        let allowed = if w < 120 { 25 } else { 50 };
+        eprintln!("{w}x{h}: {overlaps} of {frames} overlap");
+        assert!(
+            overlaps * allowed <= frames,
+            "{w}x{h}: {overlaps} of {frames}"
+        );
+    }
+}
+
+/// Routes keep to the floor except for the last steps to and from a seat.
+#[test]
+fn routes_do_not_cross_furniture() {
+    for (w, h, agents) in [(72, 56, 4), (116, 76, 4), (116, 76, 8), (153, 80, 6)] {
+        let crossed = office::crossings(w, h, agents);
+        assert!(crossed.is_empty(), "{w}x{h} for {agents}: {crossed:?}");
+    }
+}
+
+#[test]
+fn repeats_fold_and_tools_read_as_words() {
+    let entry = |who: &str, what: &str| model::Entry {
+        at: SystemTime::now(),
+        agent: None,
+        who: who.into(),
+        what: what.into(),
+        kind: "tool.started".into(),
+        tool: None,
+    };
+    let list = vec![
+        entry("a", "Read file"),
+        entry("b", "Search"),
+        entry("a", "Read file"),
+        entry("a", "Edit file"),
+    ];
+    let folded: Vec<_> = model::grouped(list)
+        .into_iter()
+        .map(|(e, n)| (e.who, e.what, n))
+        .collect();
+    assert_eq!(
+        folded,
+        [
+            ("b".into(), "Search".into(), 1),
+            ("a".into(), "Read file".into(), 2),
+            ("a".to_string(), "Edit file".to_string(), 1)
+        ]
+    );
+    assert_eq!(labels::tool("mcp__swarm__claim_task"), "Board · Claim task");
+    assert_eq!(
+        labels::tool("mcp__github__list_issues"),
+        "Github · List issues"
+    );
+    assert_eq!(labels::tool("Grep"), "Search");
+    assert_eq!(labels::tool("SomethingNew"), "SomethingNew");
+}
+
+/// An office everyone has left says so, and what happened stays on screen.
+#[test]
+fn an_ended_session_keeps_its_history() {
+    let line = |ts: u64, kind: &str| {
+        serde_json::json!({"ts": ts, "type": kind, "agent": "7", "root": "/r", "tool": "Read",
+            "provider": "claude-code", "session": "s", "folder": "/r\u{1b}[31m"})
+        .to_string()
+    };
+    let log = [
+        line(1000, "session.started"),
+        line(1100, "tool.started"),
+        line(1200, "tool.completed"),
+        line(1300, "session.ended"),
+    ];
+    let lines = replay::load(&log.join("\n"), "/", &serde_json::json!({}));
+    let mut p = Player::new("/".into(), lines, SystemTime::now());
+    p.seek(p.total);
+    let later = p.now() + Duration::from_secs(60);
+    p.model.tick(later);
+    assert!(p.model.agents().is_empty());
+    let office = office::Office::new();
+    let shown = screen(&p.model, Tab::Office, (160, 50), &office);
+    assert!(
+        shown.contains("SESSION ENDED") && shown.contains("1  tool calls observed"),
+        "{shown}"
+    );
+    let table = screen(&p.model, Tab::Mission, (160, 50), &office);
+    assert!(
+        table.contains("No active agents") && table.contains("LEFT"),
+        "{table}"
+    );
+    assert!(!shown.contains('\u{1b}') && !table.contains('\u{1b}'));
+}
